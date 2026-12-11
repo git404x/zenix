@@ -1,12 +1,12 @@
 {
   "beta": {
-    "version": "1.25.1b",
-    "url": "https://github.com/zen-browser/desktop/releases/download/1.25.1b/zen.linux-x86_64.tar.xz",
-    "hash": "sha256-LhkAISdBIB3WOqF1rJm4xCwasCKUZFzSRYBZR3XmrpA="
+    "version": "1.26b",
+    "url": "https://github.com/zen-browser/desktop/releases/download/1.26b/zen.linux-x86_64.tar.xz",
+    "hash": "sha256-pmbYEVguns2Qjh1h+OewvntZypOIWG3i3DI8pjjKdSw="
   },
   "twilight": {
     "version": "1.27t",
     "url": "https://github.com/zen-browser/desktop/releases/download/twilight-1/zen.linux-x86_64.tar.xz",
-    "hash": "sha256-XBNbBYkWmW8A1YhISUlMB0uG5pcl139/M8XUZ7GSFO0="
+    "hash": "sha256-BqRbPNI+4KML+zFxk39d8d71d7SxPzH60iLCtzF263U="
   }
 }
