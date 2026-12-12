@@ -1,8 +1,8 @@
-{
-  lib,
-  fetchFromGitHub,
-  prismlauncher,
-  prismlauncher-unwrapped,
+{ lib
+, fetchFromGitHub
+, prismlauncher
+, prismlauncher-unwrapped
+,
 }:
 
 let

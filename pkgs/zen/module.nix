@@ -1,6 +1,6 @@
-{
-  isHomeManager ? false,
-  home-manager ? null,
+{ isHomeManager ? false
+, home-manager ? null
+,
 }:
 let
   extensionOpts =
@@ -14,7 +14,7 @@ let
         slug = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
-          description = "Mozilla Add-ons (AMO) slug (e.g. ublock-origin). When set, installUrl is generated automatically.";
+          description = "Mozilla Add-ons (AMO) slug (e.g. ublock-origin).";
         };
         installUrl = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
@@ -42,21 +42,41 @@ let
   extensionListToSettings =
     lib: exts:
     lib.listToAttrs (
-      map (ext: {
-        name = ext.id;
-        value = {
-          installation_mode = ext.installationMode;
-          install_url =
-            if ext.installUrl != null then
-              ext.installUrl
-            else if ext.slug != null then
-              "https://addons.mozilla.org/firefox/downloads/latest/${ext.slug}/latest.xpi"
-            else
-              throw "Extension '${ext.id}' must specify either 'slug' or 'installUrl'.";
-          private_browsing = ext.privateBrowsing;
-        };
-      }) exts
+      map
+        (ext: {
+          name = ext.id;
+          value = {
+            installation_mode = ext.installationMode;
+            install_url =
+              if ext.installUrl != null then
+                ext.installUrl
+              else if ext.slug != null then
+                "https://addons.mozilla.org/firefox/downloads/latest/${ext.slug}/latest.xpi"
+              else
+                throw "Extension '${ext.id}' must specify either 'slug' or 'installUrl'.";
+            private_browsing = ext.privateBrowsing;
+          };
+        })
+        exts
     );
+
+  defaultMimeTypes = [
+    "application/x-extension-shtml"
+    "application/x-extension-xhtml"
+    "application/x-extension-html"
+    "application/x-extension-xht"
+    "application/x-extension-htm"
+    "x-scheme-handler/unknown"
+    "x-scheme-handler/mailto"
+    "x-scheme-handler/chrome"
+    "x-scheme-handler/about"
+    "x-scheme-handler/https"
+    "x-scheme-handler/http"
+    "application/xhtml+xml"
+    "application/json"
+    "text/plain"
+    "text/html"
+  ];
 in
 if isHomeManager then
   let
@@ -66,14 +86,16 @@ if isHomeManager then
       else
         throw "pkgs/zen/module.nix: home-manager input must be provided when isHomeManager is true";
   in
-  {
-    config,
-    lib,
-    pkgs,
-    ...
+  { config
+  , lib
+  , pkgs
+  , ...
   }:
   let
     cfg = config.programs.zen-browser;
+    binName = cfg.package.meta.mainProgram or "zen";
+    desktopFile = "${binName}.desktop";
+    associations = lib.genAttrs defaultMimeTypes (_: lib.mkDefault desktopFile);
   in
   {
     imports = [
@@ -99,30 +121,56 @@ if isHomeManager then
         default = [ ];
         description = "Declarative list of extensions to install via Mozilla policies.";
       };
+
+      setAsDefaultBrowser = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Set Zen Browser as the default XDG browser and BROWSER env var.";
+      };
     };
 
-    config = lib.mkIf cfg.enable {
-      programs.zen-browser.package = lib.mkDefault (
-        pkgs.zen-browser or (pkgs.callPackage ./default.nix { }).default
-      );
+    config = lib.mkIf cfg.enable (
+      lib.mkMerge [
+        {
+          programs.zen-browser.package = lib.mkDefault (
+            pkgs.zen-browser or (pkgs.callPackage ./default.nix { }).default
+          );
 
-      programs.zen-browser.policies.ExtensionSettings = lib.mkIf (cfg.extensions != [ ]) (
-        extensionListToSettings lib cfg.extensions
-      );
-    };
+          programs.zen-browser.policies.ExtensionSettings = lib.mkIf (cfg.extensions != [ ]) (
+            extensionListToSettings lib cfg.extensions
+          );
+        }
+        (lib.mkIf cfg.setAsDefaultBrowser {
+          xdg.mimeApps = {
+            associations.added = associations;
+            defaultApplications = associations;
+          };
+          home.sessionVariables.BROWSER = binName;
+        })
+      ]
+    );
   }
 else
-  {
-    config,
-    lib,
-    pkgs,
-    ...
+  { config
+  , lib
+  , pkgs
+  , ...
   }:
   let
     cfg = config.programs.zen-browser;
-    allPolicies = (lib.optionalAttrs (cfg.extensions != [ ]) {
-      ExtensionSettings = extensionListToSettings lib cfg.extensions;
-    }) // cfg.policies;
+    allPolicies =
+      (lib.optionalAttrs (cfg.extensions != [ ]) {
+        ExtensionSettings = extensionListToSettings lib cfg.extensions;
+      })
+      // cfg.policies;
+    finalPackage =
+      if cfg.nativeMessagingHosts.packages != [ ] then
+        cfg.package.override
+          {
+            nativeMessagingHosts = cfg.nativeMessagingHosts.packages;
+          }
+      else
+        cfg.package;
   in
   {
     options.programs.zen-browser = {
@@ -155,7 +203,7 @@ else
     };
 
     config = lib.mkIf cfg.enable {
-      environment.systemPackages = [ cfg.package ];
+      environment.systemPackages = [ finalPackage ];
 
       environment.etc = lib.mkIf (allPolicies != { }) {
         "zen/policies/policies.json".text = builtins.toJSON { policies = allPolicies; };

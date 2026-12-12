@@ -1,8 +1,10 @@
-{ lib, pkgs, ... }@args:
-
+{ lib, pkgs, ... }:
 let
   versions = lib.importJSON ./versions.json;
+  variants = lib.mapAttrs
+    (
+      pname: platforms: pkgs.callPackage ./brave.nix { inherit pname platforms; }
+    )
+    versions;
 in
-lib.mapAttrs (pname: config:
-  pkgs.callPackage ./brave.nix (config // { inherit pname; })
-) versions
+variants // { default = variants.brave; }

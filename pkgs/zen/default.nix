@@ -1,36 +1,39 @@
 # native zen-browser derivation for zenix
-{
-  lib,
-  stdenv,
-  fetchzip,
-  wrapFirefox,
-  autoPatchelfHook,
-  wrapGAppsHook3,
-  makeDesktopItem,
-  copyDesktopItems,
-  gtk3,
-  alsa-lib,
-  curl,
-  libva,
-  pciutils,
-  libGL,
-  pipewire,
-  p11-kit,
+{ lib
+, stdenv
+, fetchzip
+, wrapFirefox
+, autoPatchelfHook
+, wrapGAppsHook3
+, makeDesktopItem
+, copyDesktopItems
+, gtk3
+, alsa-lib
+, curl
+, libva
+, pciutils
+, libGL
+, pipewire
+, p11-kit
+,
 }:
 
 let
   versions = lib.importJSON ./versions.json;
+  sys = stdenv.hostPlatform.system;
 
   mkZen =
-    {
-      variant ? "beta",
-      variantName ? if variant == "twilight" then "Zen Browser (Twilight)" else "Zen Browser",
-      nameSuffix ? if variant == "twilight" then "-twilight" else "",
+    { variant ? "beta"
+    , variantName ? if variant == "twilight" then "Zen Browser (Twilight)" else "Zen Browser"
+    , nameSuffix ? if variant == "twilight" then "-twilight" else ""
+    ,
     }:
     let
-      variantData = versions.${variant};
+      variantMap = versions.${variant};
+      variantData =
+        variantMap.${sys} or (throw "zen-browser: unsupported platform '${sys}' for ${variant}");
       pname = "zen-browser${nameSuffix}";
-      version = variantData.version;
+      inherit (variantData) version;
 
       unwrapped = stdenv.mkDerivation {
         pname = "${pname}-unwrapped";
@@ -122,33 +125,43 @@ let
           binaryName = "zen${nameSuffix}";
           applicationName = "zen${nameSuffix}";
           libName = "zen";
+          ffmpegSupport = true;
+          alsaSupport = true;
+          pipewireSupport = true;
+          gssSupport = true;
         };
 
         meta = with lib; {
           description = "${variantName} - Experience tranquillity while browsing the web";
           homepage = "https://zen-browser.app";
           license = licenses.mpl20;
-          platforms = [
-            "x86_64-linux"
-            "aarch64-linux"
-          ];
+          platforms = builtins.attrNames variantMap;
           mainProgram = "zen${nameSuffix}";
         };
       };
-    in
-    wrapFirefox unwrapped {
-      inherit pname;
-      libName = "zen";
-      extraPolicies = {
-        SecurityDevices = {
-          "System Trust" = "${p11-kit}/lib/pkcs11/p11-kit-trust.so";
+
+      wrapped = wrapFirefox (unwrapped // { version = "9999"; }) {
+        inherit pname version;
+        libName = "zen";
+        extraPolicies = {
+          SecurityDevices = {
+            "System Trust" = "${p11-kit}/lib/pkcs11/p11-kit-trust.so";
+          };
         };
       };
+    in
+    {
+      inherit wrapped unwrapped;
     };
 
-in
-{
-  default = mkZen { variant = "beta"; };
   beta = mkZen { variant = "beta"; };
   twilight = mkZen { variant = "twilight"; };
+in
+{
+  default = beta.wrapped;
+  beta = beta.wrapped;
+  twilight = twilight.wrapped;
+  unwrapped = beta.unwrapped;
+  beta-unwrapped = beta.unwrapped;
+  twilight-unwrapped = twilight.unwrapped;
 }

@@ -1,11 +1,10 @@
-{
-  isHomeManager ? false,
+{ isHomeManager ? false
+,
 }:
-{
-  config,
-  lib,
-  pkgs,
-  ...
+{ config
+, lib
+, pkgs
+, ...
 }:
 
 let
@@ -47,21 +46,24 @@ let
 
   policy = {
     ExtensionSettings = lib.listToAttrs (
-      map (ext: {
-        name = ext.id;
-        value = {
-          installation_mode = "force_installed";
-          update_url = ext.updateUrl;
-        };
-      }) cfg.extensions
+      map
+        (ext: {
+          name = ext.id;
+          value = {
+            installation_mode = "force_installed";
+            update_url = ext.updateUrl;
+          };
+        })
+        cfg.extensions
     );
   };
 
   wrappedPackage =
     if cfg.commandLineArgs != [ ] then
-      cfg.package.override {
-        commandLineArgs = lib.concatStringsSep " " cfg.commandLineArgs;
-      }
+      cfg.package.override
+        {
+          commandLineArgs = lib.concatStringsSep " " cfg.commandLineArgs;
+        }
     else
       cfg.package;
 in
@@ -71,8 +73,8 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.bravePackages.brave-origin;
-      defaultText = lib.literalExpression "pkgs.bravePackages.brave-origin";
+      default = pkgs.brave-browser or (pkgs.callPackage ./default.nix { }).default;
+      defaultText = lib.literalExpression "pkgs.brave-browser";
       description = "The Brave variant package to install.";
     };
 
@@ -104,10 +106,12 @@ in
 
         environment.etc = lib.mkIf (cfg.extensions != [ ]) (
           lib.listToAttrs (
-            map (name: {
-              name = "${name}/policies/managed/policy.json";
-              value.text = builtins.toJSON policy;
-            }) (lib.unique [ "brave" cfg.package.pname ])
+            map
+              (name: {
+                name = "${name}/policies/managed/policy.json";
+                value.text = builtins.toJSON policy;
+              })
+              (lib.unique [ "brave" cfg.package.pname ])
           )
         );
       }
