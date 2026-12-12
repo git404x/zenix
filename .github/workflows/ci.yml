@@ -1,0 +1,83 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+  pull_request:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ""
+
+concurrency:
+  group: "ci-${{ github.ref }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CACHIX_NAME: zenix
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      has_targets: ${{ steps.plan.outputs.has_targets }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - name: setup nix
+        uses: ./.github/actions/nix
+
+      - name: lint and flake check
+        run: nix shell nixpkgs#nixpkgs-fmt nixpkgs#shellcheck nixpkgs#actionlint -c bash .github/ci.sh lint
+
+      - name: discover build targets
+        id: plan
+        run: bash .github/ci.sh discover-builds
+
+  build:
+    name: build / ${{ matrix.name }}
+    needs: check
+    if: needs.check.outputs.has_targets == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.check.outputs.targets) }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - name: setup nix
+        uses: ./.github/actions/nix
+
+      - name: setup cachix
+        if: github.event_name != 'pull_request'
+        uses: cachix/cachix-action@v18
+        with:
+          name: ${{ env.CACHIX_NAME }}
+          authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: build package
+        run: bash .github/ci.sh build "${{ matrix.name }}" "${{ matrix.target }}"
+
+      - name: upload error logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fail-${{ matrix.slug }}
+          path: logs/
+          retention-days: 7

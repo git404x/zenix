@@ -1,27 +1,62 @@
-name: Update Packages
+name: update
+
 on:
   schedule:
     - cron: "0 0 * * *"
   workflow_dispatch:
+    inputs:
+      package:
+        description: package directory under pkgs/ or 'all'
+        type: string
+        default: all
+      dry_run:
+        description: check updates without committing
+        type: boolean
+        default: false
+
+concurrency:
+  group: "update-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   update:
+    name: update packages
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.push.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v30
+      - name: checkout
+        uses: actions/checkout@v7
         with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Update Brave
-        run: |
-          chmod +x pkgs/brave/update.sh
-          ./pkgs/brave/update.sh
-      - name: Update Zen Browser
-        run: |
-          chmod +x pkgs/zen/update.sh
-          ./pkgs/zen/update.sh
-      - name: Commit updates
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: "chore: update package versions"
-          file_pattern: "pkgs/*/versions.json"
+          fetch-depth: 0
+
+      - name: setup nix
+        uses: ./.github/actions/nix
+
+      - name: run package updaters
+        id: run
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/ci.sh update "${{ inputs.package || 'all' }}"
+
+      - name: verify flake checks
+        if: steps.run.outputs.updated == 'true'
+        run: nix flake check --no-build --all-systems
+
+      - name: commit package updates
+        id: push
+        if: steps.run.outputs.updated == 'true' && inputs.dry_run != true
+        run: bash .github/ci.sh commit
+
+  cache:
+    needs: update
+    if: needs.update.outputs.sha != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.update.outputs.sha }}
+    secrets: inherit
