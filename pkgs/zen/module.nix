@@ -1,4 +1,5 @@
 {
+  zenix ? null,
   isHomeManager ? false,
   home-manager ? null,
 }:
@@ -60,11 +61,14 @@ let
 in
 if isHomeManager then
   let
-    mkFirefoxModule =
+    hmInput =
       if home-manager != null then
-        import "${home-manager}/modules/programs/firefox/mkFirefoxModule.nix"
+        home-manager
+      else if zenix != null && (zenix.inputs ? home-manager) then
+        zenix.inputs.home-manager
       else
-        throw "pkgs/zen/module.nix: home-manager input must be provided when isHomeManager is true";
+        throw "pkgs/zen/module.nix: home-manager input or zenix flake must be provided when isHomeManager is true";
+    mkFirefoxModule = import "${hmInput}/modules/programs/firefox/mkFirefoxModule.nix";
   in
   {
     config,
@@ -94,22 +98,44 @@ if isHomeManager then
     ];
 
     options.programs.zen-browser = {
+      setAsDefaultBrowser = lib.mkEnableOption "Set Zen Browser as the default web browser";
+
       extensions = lib.mkOption {
-        type = lib.types.listOf (extensionOpts { inherit lib; });
+        type = lib.types.listOf (extensionOpts {
+          inherit lib;
+        });
         default = [ ];
         description = "Declarative list of extensions to install via Mozilla policies.";
       };
     };
 
-    config = lib.mkIf cfg.enable {
-      programs.zen-browser.package = lib.mkDefault (
-        pkgs.zen-browser or (pkgs.callPackage ./default.nix { }).default
-      );
+    config = lib.mkIf cfg.enable (
+      let
+        desktopFile = "${cfg.package.meta.mainProgram or "zen"}.desktop";
+        mimeTypes = [
+          "text/html"
+          "text/xml"
+          "application/xhtml+xml"
+          "x-scheme-handler/http"
+          "x-scheme-handler/https"
+        ];
+      in
+      lib.mkMerge [
+        {
+          programs.zen-browser.package = lib.mkDefault (
+            pkgs.zen-browser or (pkgs.callPackage ./default.nix { }).default
+          );
 
-      programs.zen-browser.policies.ExtensionSettings = lib.mkIf (cfg.extensions != [ ]) (
-        extensionListToSettings lib cfg.extensions
-      );
-    };
+          programs.zen-browser.policies.ExtensionSettings = lib.mkIf (cfg.extensions != [ ]) (
+            extensionListToSettings lib cfg.extensions
+          );
+        }
+        (lib.mkIf cfg.setAsDefaultBrowser {
+          home.sessionVariables.BROWSER = cfg.package.meta.mainProgram or "zen";
+          xdg.mimeApps.defaultApplications = lib.genAttrs mimeTypes (_: [ desktopFile ]);
+        })
+      ]
+    );
   }
 else
   {
@@ -120,9 +146,16 @@ else
   }:
   let
     cfg = config.programs.zen-browser;
-    allPolicies = (lib.optionalAttrs (cfg.extensions != [ ]) {
-      ExtensionSettings = extensionListToSettings lib cfg.extensions;
-    }) // cfg.policies;
+    allPolicies =
+      (lib.optionalAttrs (cfg.extensions != [ ]) {
+        ExtensionSettings = extensionListToSettings lib cfg.extensions;
+      })
+      // cfg.policies;
+    wrappedPackage =
+      if cfg.nativeMessagingHosts.packages != [ ] then
+        cfg.package.override { nativeMessagingHosts = cfg.nativeMessagingHosts.packages; }
+      else
+        cfg.package;
   in
   {
     options.programs.zen-browser = {
@@ -136,7 +169,9 @@ else
       };
 
       extensions = lib.mkOption {
-        type = lib.types.listOf (extensionOpts { inherit lib; });
+        type = lib.types.listOf (extensionOpts {
+          inherit lib;
+        });
         default = [ ];
         description = "Declarative list of extensions to install via Mozilla policies.";
       };
@@ -155,7 +190,7 @@ else
     };
 
     config = lib.mkIf cfg.enable {
-      environment.systemPackages = [ cfg.package ];
+      environment.systemPackages = [ wrappedPackage ];
 
       environment.etc = lib.mkIf (allPolicies != { }) {
         "zen/policies/policies.json".text = builtins.toJSON { policies = allPolicies; };

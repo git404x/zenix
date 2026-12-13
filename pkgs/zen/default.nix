@@ -28,7 +28,9 @@ let
       nameSuffix ? if variant == "twilight" then "-twilight" else "",
     }:
     let
-      variantData = versions.${variant};
+      variantData =
+        versions.${variant}.${stdenv.hostPlatform.system}
+          or (throw "pkgs/zen: unsupported system '${stdenv.hostPlatform.system}' for variant '${variant}'");
       pname = "zen-browser${nameSuffix}";
       version = variantData.version;
 
@@ -122,6 +124,10 @@ let
           binaryName = "zen${nameSuffix}";
           applicationName = "zen${nameSuffix}";
           libName = "zen";
+          ffmpegSupport = true;
+          alsaSupport = true;
+          pipewireSupport = true;
+          gssSupport = true;
         };
 
         meta = with lib; {

@@ -1,0 +1,19 @@
+{
+  "repo": "zen-browser/desktop",
+  "variants": {
+    "beta": {
+      "mode": "releases",
+      "perPage": 15,
+      "tagRegex": "^[0-9.]+b$"
+    },
+    "twilight": {
+      "mode": "tag",
+      "tag": "twilight-1",
+      "versionRegex": "\\b[0-9.]+t\\b"
+    }
+  },
+  "assets": {
+    "x86_64-linux": "zen.linux-x86_64.tar.xz",
+    "aarch64-linux": "zen.linux-aarch64.tar.xz"
+  }
+}
