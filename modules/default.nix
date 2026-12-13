@@ -44,13 +44,17 @@ let
     else
       [ ];
 
-  pkgModules = lib.listToAttrs (lib.concatMap pkgModule pkgNames);
+  coreModules = {
+    cache = import ./cache.nix { inherit zenix isHomeManager; };
+    overlay = import ./overlay.nix { inherit zenix isHomeManager; };
+    registry = import ./registry.nix { inherit zenix; };
+  };
+
+  allModules = coreModules // lib.listToAttrs (lib.concatMap pkgModule pkgNames);
 in
-pkgModules
+allModules
 // {
   default = _: {
-    imports = (builtins.attrValues pkgModules) ++ [
-      { nixpkgs.overlays = [ zenix.overlays.default ]; }
-    ];
+    imports = builtins.attrValues allModules;
   };
 }
