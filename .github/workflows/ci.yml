@@ -1,0 +1,91 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+  pull_request:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ""
+
+concurrency:
+  group: "ci-${{ github.ref }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      has_targets: ${{ steps.plan.outputs.has_targets }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - name: setup nix
+        uses: ./.github/actions/nix
+
+      - name: lint and format check
+        run: |
+          git ls-files -z '*.nix' | xargs -0 nix fmt -- --check
+          nix shell nixpkgs#shellcheck nixpkgs#actionlint -c bash -c '
+            shellcheck -x .github/scripts/*.sh shared/*.sh pkgs/*/update.sh
+            actionlint
+          '
+
+      - name: flake check
+        run: nix flake check --no-build --all-systems --accept-flake-config
+
+      - name: discover build targets
+        id: plan
+        run: |
+          raw=$(nix eval --json --accept-flake-config --impure --file .github/ci.nix)
+          count=$(jq 'length' <<< "$raw")
+          targets=$(jq -c '{ include: . }' <<< "$raw")
+          if [[ "$count" -gt 0 ]]; then
+            printf 'targets=%s\nhas_targets=true\n' "$targets" >> "$GITHUB_OUTPUT"
+          else
+            printf 'targets={"include":[]}\nhas_targets=false\n' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: build / ${{ matrix.name }}
+    needs: check
+    if: needs.check.outputs.has_targets == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.check.outputs.targets) }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - name: setup nix
+        uses: ./.github/actions/nix
+
+      - name: build package
+        run: |
+          mkdir -p logs
+          nix build --accept-flake-config --no-link ".#${{ matrix.target }}" 2>&1 | tee "logs/${{ matrix.slug }}.log"
+
+      - name: upload error logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fail-${{ matrix.slug }}
+          path: logs/
+          retention-days: 7
