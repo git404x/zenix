@@ -1,0 +1,14 @@
+{
+  "repo": "brave/brave-browser",
+  "maxPages": 3,
+  "variants": {
+    "brave": "brave-browser_",
+    "brave-beta": "brave-browser-beta_",
+    "brave-origin": "brave-origin_",
+    "brave-origin-beta": "brave-origin-beta_"
+  },
+  "platforms": {
+    "x86_64-linux": "amd64",
+    "aarch64-linux": "arm64"
+  }
+}

@@ -140,34 +140,47 @@ stdenv.mkDerivation {
     mkdir -p $out
     dpkg --fsys-tarfile $src | tar --extract --no-same-owner --no-same-permissions -C $out
 
-    # Move share to output
+    # Move share to output and remove /usr and dangling /etc cron symlinks
     mv $out/usr/share $out/share || true
-    rm -rf $out/usr
 
-    # Find the installation directory
+    # Resolve the real launcher script from /usr/bin symlink before cleaning /usr
     TARGET_OPT=$(find $out/opt/brave.com -mindepth 1 -maxdepth 1 -type d | head -n 1)
-    EXE_NAME=$(basename $TARGET_OPT)
+    LAUNCHER_LINK=$(find $out/usr/bin -mindepth 1 -maxdepth 1 -type l | head -n 1)
+    test -n "$TARGET_OPT" && test -n "$LAUNCHER_LINK"
+    EXE_NAME=$(basename "$(readlink "$LAUNCHER_LINK")")
+    LAUNCHER_PATH="$TARGET_OPT/$EXE_NAME"
+    test -f "$LAUNCHER_PATH"
 
+    rm -rf $out/usr $out/etc
     mkdir -p $out/bin
 
-    # Replace absolute shell path
-    substituteInPlace $TARGET_OPT/$EXE_NAME \
+    # Replace absolute shell path in wrapper script
+    substituteInPlace "$LAUNCHER_PATH" \
       --replace-fail /bin/bash ${stdenv.shell} \
       --replace-fail 'CHROME_WRAPPER' 'WRAPPER'
 
-    # Link main executable
-    ln -sf $TARGET_OPT/$EXE_NAME $out/bin/$EXE_NAME
-    # Alias to pname if different
+    # Rewrite internal /opt/* symlinks inside package directory to Nix store paths
+    while IFS= read -r -d "" link; do
+      target=$(readlink "$link")
+      if [[ "$target" == /opt/* ]]; then
+        ln -sf "$out$target" "$link"
+      fi
+    done < <(find "$TARGET_OPT" -type l -print0)
+
+    # Link main executable and alias to pname directly (avoid double-wrapping symlinks)
+    ln -sf "$LAUNCHER_PATH" "$out/bin/$EXE_NAME"
     if [ "$EXE_NAME" != "${pname}" ]; then
-      ln -sf $out/bin/$EXE_NAME $out/bin/${pname}
+      ln -sf "$LAUNCHER_PATH" "$out/bin/${pname}"
     fi
 
-    for binary in $TARGET_OPT/{$EXE_NAME,brave,chrome_crashpad_handler}; do
+    for binary in "$LAUNCHER_PATH" "$TARGET_OPT/brave" "$TARGET_OPT/chrome_crashpad_handler"; do
       if [ -f "$binary" ]; then
-        if patchelf --print-interpreter "$binary" >/dev/null 2>&1 || patchelf --print-rpath "$binary" >/dev/null 2>&1; then
+        if patchelf --print-interpreter "$binary" >/dev/null 2>&1; then
           patchelf \
             --set-interpreter "$(cat $NIX_CC/nix-support/dynamic-linker)" \
-            --set-rpath "${rpath}" "$binary" || true
+            --set-rpath "${rpath}" "$binary"
+        elif patchelf --print-rpath "$binary" >/dev/null 2>&1; then
+          patchelf --set-rpath "${rpath}" "$binary"
         fi
       fi
     done
@@ -182,12 +195,15 @@ stdenv.mkDerivation {
       fi
     done
 
-    # install icons
+    # install icons (handles both product_logo_128.png and product_logo_128_beta.png)
     for size in 16 24 32 48 64 128 256; do
-      if [ -f $TARGET_OPT/product_logo_$size.png ]; then
-        mkdir -p $out/share/icons/hicolor/''${size}x''${size}/apps
-        ln -sf $TARGET_OPT/product_logo_$size.png $out/share/icons/hicolor/''${size}x''${size}/apps/${pname}.png
-      fi
+      for logo in "$TARGET_OPT"/product_logo_"$size"*.png; do
+        if [ -f "$logo" ]; then
+          mkdir -p "$out/share/icons/hicolor/''${size}x''${size}/apps"
+          ln -sf "$logo" "$out/share/icons/hicolor/''${size}x''${size}/apps/${pname}.png"
+          break
+        fi
+      done
     done
 
     ln -sf ${xdg-utils}/bin/xdg-settings $TARGET_OPT/xdg-settings
