@@ -24,19 +24,14 @@
       ];
       forAllSystems = lib.genAttrs systems;
 
-      nixosModules = {
-        default = import ./modules/nixos { inherit self; };
-        brave = import ./pkgs/brave/module.nix { isHomeManager = false; };
-        zen-browser = import ./pkgs/zen/module.nix { isHomeManager = false; };
+      nixosModules = import ./modules {
+        inherit zenix;
+        isHomeManager = false;
       };
 
-      homeModules = {
-        default = import ./modules/home-manager { inherit self; };
-        brave = import ./pkgs/brave/module.nix { isHomeManager = true; };
-        zen-browser = import ./pkgs/zen/module.nix {
-          isHomeManager = true;
-          inherit home-manager;
-        };
+      homeModules = import ./modules {
+        inherit zenix;
+        isHomeManager = true;
       };
     in
     {
