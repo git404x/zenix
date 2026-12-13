@@ -18,6 +18,7 @@ let
   };
 
   unwrapped-modded = prismlauncher-unwrapped.overrideAttrs (old: {
+    version = sources.version or old.version;
     inherit src;
     postUnpack = builtins.replaceStrings [ "source/" ] [ "$sourceRoot/" ] old.postUnpack;
   });
