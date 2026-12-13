@@ -104,10 +104,17 @@ in
 
         environment.etc = lib.mkIf (cfg.extensions != [ ]) (
           lib.listToAttrs (
-            map (name: {
-              name = "${name}/policies/managed/policy.json";
-              value.text = builtins.toJSON policy;
-            }) (lib.unique [ "brave" cfg.package.pname ])
+            map
+              (name: {
+                name = "${name}/policies/managed/policy.json";
+                value.text = builtins.toJSON policy;
+              })
+              (
+                lib.unique [
+                  "brave"
+                  cfg.package.pname
+                ]
+              )
           )
         );
       }
