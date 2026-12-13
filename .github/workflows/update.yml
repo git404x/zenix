@@ -21,10 +21,15 @@ concurrency:
 permissions:
   contents: write
 
+env:
+  CACHIX_NAME: zenix
+
 jobs:
   update:
     name: update packages
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.push.outputs.sha }}
     steps:
       - name: checkout
         uses: actions/checkout@v7
@@ -33,6 +38,13 @@ jobs:
 
       - name: setup nix
         uses: ./.github/actions/nix
+
+      - name: setup cachix
+        if: inputs.dry_run != true
+        uses: cachix/cachix-action@v18
+        with:
+          name: ${{ env.CACHIX_NAME }}
+          authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
       - name: configure git
         if: inputs.dry_run != true
@@ -48,7 +60,19 @@ jobs:
         run: bash .github/scripts/update.sh "${{ inputs.package || 'all' }}"
 
       - name: push verified updates
+        id: push
         if: ${{ !cancelled() && steps.run.outputs.updated == 'true' }}
         run: |
           git pull --rebase origin main
           git push origin main
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  cache:
+    needs: update
+    if: ${{ !cancelled() && needs.update.outputs.sha != '' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.update.outputs.sha }}
+    secrets: inherit
