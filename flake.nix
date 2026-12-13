@@ -45,40 +45,25 @@
 
       inherit (import "${zenix}/flake.nix") nixConfig;
 
-      overlays.default = final: _prev: {
-        bravePackages = final.callPackage ./pkgs/brave/default.nix { };
-        brave = final.bravePackages.brave;
-        brave-beta = final.bravePackages.brave-beta;
-        brave-origin = final.bravePackages.brave-origin;
-        brave-origin-beta = final.bravePackages.brave-origin-beta;
-
-        zenPackages = final.callPackage ./pkgs/zen/default.nix { };
-        zen-browser = final.zenPackages.default;
-        zen-browser-beta = final.zenPackages.beta;
-        zen-browser-twilight = final.zenPackages.twilight;
-
-        prism-launcher = final.callPackage ./pkgs/prism-launcher/default.nix { };
+      overlays = {
+        default = import ./overlays { inherit zenix; };
+        cache-friendly = import ./overlays/cache-friendly.nix { inherit zenix; };
       };
 
       packages = forAllSystems (
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          bravePackages = pkgs.callPackage ./pkgs/brave/default.nix { };
-          zenPackages = pkgs.callPackage ./pkgs/zen/default.nix { };
-          prismLauncher = pkgs.callPackage ./pkgs/prism-launcher/default.nix { };
+          ourOverlay = self.overlays.default;
+          overlayFinal = (ourPkgs // pkgs) // {
+            callPackage = pkgs.newScope overlayFinal;
+          };
+          ourPkgs = ourOverlay overlayFinal pkgs;
+          built = lib.filterAttrs (
+            _: drv: lib.isDerivation drv && lib.meta.availableOn pkgs.stdenv.hostPlatform drv
+          ) ourPkgs;
         in
-        (builtins.removeAttrs bravePackages [
-          "override"
-          "overrideDerivation"
-        ])
-        // {
-          default = bravePackages.brave-origin;
-          zen-browser = zenPackages.default;
-          zen-browser-beta = zenPackages.beta;
-          zen-browser-twilight = zenPackages.twilight;
-          prism-launcher = prismLauncher;
-        }
+        built // lib.optionalAttrs (built ? zen) { default = built.zen; }
       );
 
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt);
