@@ -5,9 +5,9 @@
     "hash": "sha256-Owxqzrcw9tyTRaWybRP7aHWdxofKQt2jr1L+J/dnWwQ="
   },
   "brave-beta": {
-    "version": "1.102.70",
-    "url": "https://github.com/brave/brave-browser/releases/download/v1.102.70/brave-browser-beta_1.102.70_amd64.deb",
-    "hash": "sha256-s6PLd3btXMk7e+tHa1W+dI25IVbk5kiR8YGTLjdZT0Y="
+    "version": "1.102.71",
+    "url": "https://github.com/brave/brave-browser/releases/download/v1.102.71/brave-browser-beta_1.102.71_amd64.deb",
+    "hash": "sha256-uLNYNfl4iurNsHNuqRubbNWFU8WESjlOIyIVFOJebKI="
   },
   "brave-origin": {
     "version": "1.101.66",
@@ -15,8 +15,8 @@
     "hash": "sha256-JE19oO6OFMytJQv15T9JiWZnaJz5rSSbG/08T77mk7A="
   },
   "brave-origin-beta": {
-    "version": "1.102.70",
-    "url": "https://github.com/brave/brave-browser/releases/download/v1.102.70/brave-origin-beta_1.102.70_amd64.deb",
-    "hash": "sha256-hp9YnbMSYgYQpSfnpOm0wEq1moRg463N5FefQwMS9E0="
+    "version": "1.102.71",
+    "url": "https://github.com/brave/brave-browser/releases/download/v1.102.71/brave-origin-beta_1.102.71_amd64.deb",
+    "hash": "sha256-CvepulkJcq49/qnA08ugKkxekvYFXQ4GUMVFSyB8lp8="
   }
 }
