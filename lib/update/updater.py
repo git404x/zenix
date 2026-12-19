@@ -514,9 +514,14 @@ def main() -> int:
             append_summary(summary_path, [f"- :heavy_minus_sign: `{pkg}`: no updater configured"])
             continue
 
+        pre_dirty = bool(run_cmd(["git", "status", "--porcelain", "--", f"pkgs/{pkg}"], cwd=repo_root).stdout.strip())
         try:
             if update_nix.exists():
                 log("info", f"{pkg}: running custom update.nix")
+                if args.dry_run:
+                    log("info", f"{pkg}: [dry-run] skipping custom update.nix execution")
+                    append_summary(summary_path, [f"- :mag: `{pkg}` (custom update.nix skipped in dry-run)"])
+                    continue
                 run_custom_update_nix(repo_root, pkg, pkg_dir)
                 diffs = compute_pkg_diffs(repo_root, pkg, pkg_dir)
             else:
@@ -535,7 +540,15 @@ def main() -> int:
                         updated.append(pkg)
                         continue
                     atomic_write_json(lock_file, new_data)
+                elif not pre_dirty:
+                    log("ok", f"{pkg}: already up-to-date")
+                    append_summary(summary_path, [f"- :heavy_minus_sign: `{pkg}`: already up-to-date"])
+                    continue
 
+            if args.dry_run:
+                log("ok", f"{pkg}: already up-to-date")
+                append_summary(summary_path, [f"- :heavy_minus_sign: `{pkg}`: already up-to-date"])
+                continue
             dirty = run_cmd(["git", "status", "--porcelain", "--", f"pkgs/{pkg}"], cwd=repo_root).stdout.strip()
             if not dirty:
                 log("ok", f"{pkg}: already up-to-date")
@@ -567,7 +580,8 @@ def main() -> int:
             if is_gha:
                 print(f"::error title={pkg} update failed::Rolled back pkgs/{pkg} cleanly", flush=True)
             append_summary(summary_path, [f"### :x: `{pkg}` (failed, rolled back)", "```", str(err)[-2500:], "```", ""])
-            rollback_pkg(repo_root, pkg)
+            if not args.dry_run and not pre_dirty:
+                rollback_pkg(repo_root, pkg)
             failed.append(pkg)
 
     gh_out = os.environ.get("GITHUB_OUTPUT")
