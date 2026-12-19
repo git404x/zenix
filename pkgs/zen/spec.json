@@ -1,4 +1,5 @@
 {
+  "type": "github-release-assets",
   "repo": "zen-browser/desktop",
   "variants": {
     "beta": {

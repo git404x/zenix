@@ -43,8 +43,8 @@ jobs:
       - name: lint and format check
         run: |
           git ls-files -z '*.nix' | xargs -0 nix fmt -- --check
-          nix shell nixpkgs#shellcheck nixpkgs#actionlint -c bash -c '
-            shellcheck -x .github/scripts/*.sh shared/*.sh pkgs/*/update.sh
+          nix shell nixpkgs#python3Packages.flake8 nixpkgs#actionlint -c bash -c '
+            flake8 --ignore=E501,W503 lib/update/updater.py
             actionlint
           '
 

@@ -1,4 +1,5 @@
 {
+  "type": "github-deb-releases",
   "repo": "brave/brave-browser",
   "maxPages": 3,
   "variants": {

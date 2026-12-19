@@ -10,7 +10,7 @@ on:
         type: string
         default: all
       dry_run:
-        description: verify updates without committing or pushing
+        description: check updates without writing, committing, or pushing
         type: boolean
         default: false
 
@@ -52,12 +52,18 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: run per-package updaters
+      - name: run declarative updater
         id: run
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: bash .github/scripts/update.sh "${{ inputs.package || 'all' }}"
+        run: |
+          flags=(--verify)
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            flags+=(--dry-run)
+          else
+            flags+=(--commit)
+          fi
+          nix run --accept-flake-config .#update -- "${{ inputs.package || 'all' }}" "${flags[@]}"
 
       - name: push verified updates
         id: push

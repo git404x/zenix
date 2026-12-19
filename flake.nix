@@ -61,6 +61,14 @@
         built // lib.optionalAttrs (built ? zen) { default = built.zen; }
       );
 
+      apps = forAllSystems (system: {
+        update =
+          (import ./lib/update {
+            inherit zenix;
+            pkgs = nixpkgs.legacyPackages.${system};
+          }).app;
+      });
+
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt);
     };
 
