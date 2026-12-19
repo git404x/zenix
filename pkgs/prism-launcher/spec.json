@@ -1,4 +1,6 @@
 {
+  "type": "git-branch",
+  "forge": "github",
   "owner": "git404x",
   "repo": "PrismLauncher",
   "branch": "patch"
