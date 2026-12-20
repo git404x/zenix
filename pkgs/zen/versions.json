@@ -1,26 +1,26 @@
 {
   "beta": {
     "x86_64-linux": {
-      "version": "1.26b",
-      "url": "https://github.com/zen-browser/desktop/releases/download/1.26b/zen.linux-x86_64.tar.xz",
-      "hash": "sha256-pmbYEVguns2Qjh1h+OewvntZypOIWG3i3DI8pjjKdSw="
+      "version": "1.27.1b",
+      "url": "https://github.com/zen-browser/desktop/releases/download/1.27.1b/zen.linux-x86_64.tar.xz",
+      "hash": "sha256-PO+5vEFGTcWgoSU1iwOhP+C4u6IARQdX6c8M4/TRGEI="
     },
     "aarch64-linux": {
-      "version": "1.26b",
-      "url": "https://github.com/zen-browser/desktop/releases/download/1.26b/zen.linux-aarch64.tar.xz",
-      "hash": "sha256-OA7SzFz/b+qD3uRg0xlxjGpfQZTUNfiE6VOFBNUcT9M="
+      "version": "1.27.1b",
+      "url": "https://github.com/zen-browser/desktop/releases/download/1.27.1b/zen.linux-aarch64.tar.xz",
+      "hash": "sha256-ID5Stv7CcdSj55cbUuBVsZ0q9cK0IZAquyYmJLjz+LU="
     }
   },
   "twilight": {
     "x86_64-linux": {
-      "version": "1.27t",
+      "version": "1.28t",
       "url": "https://github.com/zen-browser/desktop/releases/download/twilight-1/zen.linux-x86_64.tar.xz",
-      "hash": "sha256-5nmdTGc9niOzqBVclzhgOMQwGHBClqdbkK46KGMhvu4="
+      "hash": "sha256-zz01eiPwEgmkP/askw3h3f++E1wAa5OyqM0i40TKIZU="
     },
     "aarch64-linux": {
-      "version": "1.27t",
+      "version": "1.28t",
       "url": "https://github.com/zen-browser/desktop/releases/download/twilight-1/zen.linux-aarch64.tar.xz",
-      "hash": "sha256-6RggQLhVZUVb6mGNWaQLKElXouNrNUtmYvcm310/SZk="
+      "hash": "sha256-y+8WqY7mnMmeAU7DwJzpEIr0LW/dVRX13b6XGNYQuqo="
     }
   }
 }
