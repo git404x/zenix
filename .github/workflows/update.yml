@@ -3,12 +3,17 @@ name: update
 on:
   schedule:
     - cron: "0 0 * * *"
+    - cron: "0 1 * * 0"
   workflow_dispatch:
     inputs:
       package:
-        description: package directory under pkgs/ or 'all'
+        description: package directory under pkgs/, 'all', or 'none'
         type: string
         default: all
+      update_lock:
+        description: update flake.lock inputs (auto-enabled on weekly Sunday cron)
+        type: boolean
+        default: false
       dry_run:
         description: check updates without writing, committing, or pushing
         type: boolean
@@ -26,7 +31,7 @@ env:
 
 jobs:
   update:
-    name: update packages
+    name: update
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.push.outputs.sha }}
@@ -63,6 +68,7 @@ jobs:
 
       - name: run declarative updater
         id: run
+        if: github.event.schedule != '0 1 * * 0' && (github.event_name != 'workflow_dispatch' || inputs.package != 'none')
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -75,9 +81,52 @@ jobs:
           fi
           nix run --accept-flake-config .#update -- "${{ inputs.package || 'all' }}" "${flags[@]}"
 
+      - name: update flake lock
+        id: lock
+        if: github.event.schedule == '0 1 * * 0' || inputs.update_lock == true
+        run: |
+          set -euo pipefail
+          nix flake update --accept-flake-config
+          if git diff --quiet flake.lock; then
+            echo "flake.lock already up to date"
+            exit 0
+          fi
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            {
+              echo "### Flake lock dry-run diff"
+              echo '```diff'
+              git diff flake.lock
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            git checkout -- flake.lock
+            exit 0
+          fi
+          ok=true
+          if ! nix flake check --no-build --all-systems --accept-flake-config --option allow-import-from-derivation false; then
+            ok=false
+          else
+            sys=$(nix eval --raw --impure --expr builtins.currentSystem)
+            mapfile -t verify_attrs < <(
+              nix eval --json --accept-flake-config .#checks --apply "c: builtins.attrNames (c.\"${sys}\" or {})" | jq -r --arg sys "$sys" '.[] | ".#checks.\($sys)." + .'
+              nix eval --json --accept-flake-config .#packages --apply "p: builtins.attrNames (p.\"${sys}\" or {})" | jq -r --arg sys "$sys" '.[] | ".#packages.\($sys)." + .'
+            )
+            if [[ "${#verify_attrs[@]}" -gt 0 ]]; then
+              nix build --accept-flake-config --no-link "${verify_attrs[@]}" || ok=false
+            fi
+          fi
+          if [[ "$ok" != "true" ]]; then
+            git checkout -- flake.lock
+            echo "::error title=Flake lock update failed::Verification failed; rolled back flake.lock"
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git add flake.lock
+          git commit -m "chore(flake): update flake.lock"
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+
       - name: push verified updates
         id: push
-        if: steps.run.outputs.updated == 'true'
+        if: steps.run.outputs.updated == 'true' || steps.lock.outputs.updated == 'true'
         run: |
           set -euo pipefail
           pre_rebase=$(git rev-parse HEAD)
@@ -90,10 +139,15 @@ jobs:
           git push origin "HEAD:${branch}"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: report failed packages
-        if: steps.run.outputs.failed != ''
+      - name: report failed updates
+        if: steps.run.outputs.failed != '' || steps.lock.outputs.failed == 'true'
         run: |
-          echo "::error title=Package updates failed::Rolled back failed packages: ${{ steps.run.outputs.failed }}"
+          if [[ -n "${{ steps.run.outputs.failed }}" ]]; then
+            echo "::error title=Package updates failed::Rolled back failed packages: ${{ steps.run.outputs.failed }}"
+          fi
+          if [[ "${{ steps.lock.outputs.failed }}" == "true" ]]; then
+            echo "::error title=Flake lock update failed::Rolled back flake.lock after check failure"
+          fi
           exit 1
 
   cache:
