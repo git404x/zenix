@@ -6,7 +6,9 @@
 { config, lib, ... }:
 let
   cfg = config.zenix.cache;
-  inherit (zenix) nixConfig;
+  zenixLib = import "${zenix}/lib" { inherit lib; };
+  nixConfig = zenixLib.cacheSettings zenix;
+  primaryCache = builtins.head nixConfig.extra-substituters;
   hasNixPackage = !isHomeManager || ((config.nix.package or null) != null);
 in
 {
@@ -14,19 +16,12 @@ in
     type = lib.types.bool;
     default = true;
     example = false;
-    description = "Whether to configure zenix.cachix.org as a Nix binary cache.";
+    description = "Whether to configure ${primaryCache} as a Nix binary cache.";
   };
 
   config = lib.mkIf (cfg.enable && hasNixPackage) {
-    nix.settings =
-      if isHomeManager then
-        {
-          inherit (nixConfig) extra-substituters extra-trusted-public-keys;
-        }
-      else
-        {
-          substituters = nixConfig.extra-substituters;
-          trusted-public-keys = nixConfig.extra-trusted-public-keys;
-        };
+    nix.settings = {
+      inherit (nixConfig) extra-substituters extra-trusted-public-keys;
+    };
   };
 }

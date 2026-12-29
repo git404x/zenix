@@ -13,17 +13,19 @@
     {
       self,
       nixpkgs,
-      home-manager,
+      ...
     }:
     let
       zenix = self;
       inherit (nixpkgs) lib;
+      zenixLib = import ./lib { inherit lib; };
       systems = [
         "x86_64-linux"
         "aarch64-linux"
       ];
       forAllSystems = lib.genAttrs systems;
-
+    in
+    {
       nixosModules = import ./modules {
         inherit zenix;
         isHomeManager = false;
@@ -33,12 +35,6 @@
         inherit zenix;
         isHomeManager = true;
       };
-    in
-    {
-      inherit nixosModules homeModules;
-      homeManagerModules = homeModules;
-
-      inherit (import "${zenix}/flake.nix") nixConfig;
 
       overlays = {
         default = import ./overlays { inherit zenix; };
@@ -49,16 +45,13 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          ourOverlay = self.overlays.default;
-          overlayFinal = (ourPkgs // pkgs) // {
-            callPackage = pkgs.newScope overlayFinal;
-          };
-          ourPkgs = ourOverlay overlayFinal pkgs;
-          built = lib.filterAttrs (
-            _: drv: lib.isDerivation drv && lib.meta.availableOn pkgs.stdenv.hostPlatform drv
-          ) ourPkgs;
         in
-        built // lib.optionalAttrs (built ? zen) { default = built.zen; }
+        zenixLib.availablePackages pkgs (
+          zenixLib.applyOverlay {
+            overlay = self.overlays.default;
+            inherit pkgs;
+          }
+        )
       );
 
       apps = forAllSystems (system: {
@@ -68,6 +61,14 @@
             pkgs = nixpkgs.legacyPackages.${system};
           }).app;
       });
+
+      checks = forAllSystems (
+        system:
+        import ./checks {
+          inherit zenix system;
+          pkgs = nixpkgs.legacyPackages.${system};
+        }
+      );
 
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt);
     };

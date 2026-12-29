@@ -4,10 +4,9 @@
 }:
 let
   inherit (zenix.inputs.nixpkgs) lib;
+  zenixLib = import "${zenix}/lib" { inherit lib; };
   pkgsRoot = "${zenix}/pkgs";
-  pkgNames = lib.attrNames (
-    lib.filterAttrs (_: type: type == "directory") (builtins.readDir pkgsRoot)
-  );
+  pkgNames = zenixLib.pkgDirectories pkgsRoot;
   targetFile = if isHomeManager then "hm.nix" else "nixos.nix";
 
   evalModule =

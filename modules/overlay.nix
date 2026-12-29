@@ -12,8 +12,14 @@
 }@args:
 let
   cfg = config.zenix.overlay;
+  zenixLib = import "${zenix}/lib" { inherit lib; };
+  primaryCache = builtins.head (zenixLib.cacheSettings zenix).extra-substituters;
   useGlobal = isHomeManager && (args.osConfig.home-manager.useGlobalPkgs or false);
-  canApply = options ? nixpkgs && options.nixpkgs ? overlays && !useGlobal;
+  canApply =
+    options ? nixpkgs
+    && options.nixpkgs ? overlays
+    && !(options.nixpkgs.overlays.internal or false)
+    && !useGlobal;
 
   configType =
     if options ? nixpkgs && options.nixpkgs ? config then
@@ -65,7 +71,7 @@ in
     nixpkgs.overlays = [ selectedOverlay ];
 
     warnings = lib.mkIf (cfg.onTopOf == "user-pkgs" && (config.zenix.cache.enable or false)) [
-      "zenix: zenix.cachix.org may miss cache when zenix.overlay.onTopOf = \"user-pkgs\" and consumer nixpkgs differs."
+      "zenix: ${primaryCache} may miss cache when zenix.overlay.onTopOf = \"user-pkgs\" and consumer nixpkgs differs."
     ];
   };
 }

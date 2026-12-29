@@ -4,15 +4,16 @@
 }:
 final: _prev:
 let
-  inherit (final) stdenv;
+  inherit (final) stdenv lib;
   inherit (stdenv.hostPlatform) system;
+  zenixLib = import "${zenix}/lib" { inherit lib; };
   isCross = stdenv.buildPlatform != stdenv.hostPlatform;
 
   config =
     if nixpkgsConfig == null then
       zenix.inputs.nixpkgs.legacyPackages.${system}.config
     else if builtins.isAttrs nixpkgsConfig && builtins.isList (nixpkgsConfig.imports or null) then
-      (final.lib.evalModules {
+      (zenix.inputs.nixpkgs.lib.evalModules {
         modules = nixpkgsConfig.imports;
         class = "nixpkgsConfig";
       }).config
@@ -32,10 +33,8 @@ let
         localSystem = zenix.inputs.nixpkgs.legacyPackages.${system}.stdenv.hostPlatform;
       };
 
-  ourOverlay = zenix.overlays.default;
-  overlayFinal = (ourPkgs // prevPkgs) // {
-    callPackage = prevPkgs.newScope overlayFinal;
-  };
-  ourPkgs = ourOverlay overlayFinal prevPkgs;
 in
-ourPkgs
+zenixLib.applyOverlay {
+  overlay = zenix.overlays.default;
+  pkgs = prevPkgs;
+}

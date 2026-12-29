@@ -32,7 +32,7 @@ let
         versions.${variant}.${stdenv.hostPlatform.system}
           or (throw "pkgs/zen: unsupported system '${stdenv.hostPlatform.system}' for variant '${variant}'");
       pname = "zen-browser${nameSuffix}";
-      version = variantData.version;
+      inherit (variantData) version;
 
       unwrapped = stdenv.mkDerivation {
         pname = "${pname}-unwrapped";
