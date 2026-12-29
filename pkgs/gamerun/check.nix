@@ -18,6 +18,11 @@
           assertion = builtins.stringLength config.services.gamerun.package.drvPath > 0;
           message = "pkgs/gamerun check: package evaluation failed";
         }
+        {
+          assertion =
+            system != "x86_64-linux" || (config.users.groups ? gamemode && config.security.wrappers ? ryzenadj);
+          message = "pkgs/gamerun check: missing gamemode group or ryzenadj wrapper on x86_64-linux";
+        }
       ];
     };
 }

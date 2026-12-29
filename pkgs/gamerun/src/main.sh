@@ -2,6 +2,7 @@
 # main.sh - CLI dispatcher and entry point for gamerun
 
 set -euo pipefail
+export LC_NUMERIC=C
 
 # Resolve library directory
 lib_dir="${GAMERUN_LIB_DIR:-$(dirname "$0")}"
@@ -261,6 +262,10 @@ while [ $# -gt 0 ]; do
     --no-gamemode)
       use_gamemode=0
       shift
+      ;;
+    -h|--help)
+      print_usage
+      exit 0
       ;;
     --)
       shift

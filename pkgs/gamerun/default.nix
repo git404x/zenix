@@ -10,6 +10,7 @@
   mangohud,
   util-linux,
   coreutils,
+  gawk,
   bash,
   shellcheck,
 }:
@@ -64,6 +65,7 @@ stdenv.mkDerivation rec {
             mangohud
             util-linux
             coreutils
+            gawk
             bash
           ]
           ++ lib.optional (ryzenadj != null && lib.meta.availableOn stdenv.hostPlatform ryzenadj) ryzenadj
@@ -73,10 +75,23 @@ stdenv.mkDerivation rec {
     runHook postInstall
   '';
 
+  doInstallCheck = true;
+  installCheckPhase = ''
+    runHook preInstallCheck
+    "$out/bin/gamerun" --help >/dev/null
+    runHook postInstallCheck
+  '';
+
   meta = with lib; {
     description = "AMD APU power governor, watchdog enforcer, and game launcher";
     license = licenses.mit;
     platforms = platforms.linux;
+    maintainers = [
+      {
+        name = "git404x";
+        github = "git404x";
+      }
+    ];
     mainProgram = "gamerun";
   };
 }

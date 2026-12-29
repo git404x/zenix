@@ -17,9 +17,10 @@ test_profile() {
     return 1
   fi
 
-  local orig_prof
+  local orig_prof had_prof=0
   orig_prof="$(get_idle_profile)"
   if [ -f "$prof_file" ]; then
+    had_prof=1
     orig_prof=$(cat "$prof_file" 2>/dev/null || get_idle_profile)
   fi
 
@@ -36,7 +37,11 @@ test_profile() {
       kill -KILL "$w" 2>/dev/null || true
       wait "$w" 2>/dev/null || true
     done
-    echo "$orig_prof" > "$prof_file"
+    if [ "$had_prof" -eq 1 ]; then
+      echo "$orig_prof" > "$prof_file"
+    else
+      rm -f "$prof_file"
+    fi
     apply_profile "$orig_prof" >/dev/null 2>&1 || true
   }
   trap cleanup_test INT TERM EXIT

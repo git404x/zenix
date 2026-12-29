@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # power.sh - APU power governor, ryzenadj control, and continuous watchdog daemon
 
-runtime_dir="${XDG_RUNTIME_DIR:-/tmp}/gamerun"
+runtime_dir="${XDG_RUNTIME_DIR:-/tmp/gamerun-$(id -u)}"
 mkdir -p "$runtime_dir" 2>/dev/null || true
+chmod 700 "$runtime_dir" 2>/dev/null || true
 pid_file="${runtime_dir}/watchdog.pid"
 prof_file="${runtime_dir}/profile"
 target_prof_file="${runtime_dir}/target_profile"
@@ -155,9 +156,9 @@ start_watchdog() {
 
   local self_bin="${GAMERUN_BIN:-$(readlink -f "$0")}"
   if command -v setsid >/dev/null 2>&1; then
-    setsid "$self_bin" power daemon "$prof" <&- >/dev/null 2>&1 &
+    setsid "$self_bin" power daemon "$prof" 9>&- <&- >/dev/null 2>&1 &
   else
-    ( trap '' HUP; "$self_bin" power daemon "$prof" <&- >/dev/null 2>&1 & )
+    ( trap '' HUP; "$self_bin" power daemon "$prof" 9>&- <&- >/dev/null 2>&1 & )
   fi
 
   local new_pid=""

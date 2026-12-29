@@ -62,7 +62,12 @@ in
   options.services.gamerun = {
     enable = lib.mkEnableOption "Gamerun hardware governor, watchdog enforcer, and game launcher";
 
-    package = lib.mkPackageOption pkgs "gamerun" { };
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.gamerun or (pkgs.callPackage ./default.nix { });
+      defaultText = lib.literalExpression "pkgs.gamerun";
+      description = "The gamerun package to install.";
+    };
 
     smu = lib.mkOption {
       type = lib.types.nullOr (
@@ -177,16 +182,32 @@ in
       config.boot.kernelPackages.ryzen-smu
     ];
 
-    # Setuid wrapper for ryzenadj with strict group-scoped permissions (u=rwxs,g=rx,o=)
-    security.wrappers.ryzenadj =
-      lib.mkIf (cfg.smu == "ryzen" && (cfg.authMode == "gamemode-group" || cfg.authMode == "setuid"))
-        {
-          source = "${pkgs.ryzenadj}/bin/ryzenadj";
-          owner = "root";
-          group = "gamemode";
-          permissions = "u=rwxs,g=rx,o=";
-          setuid = true;
-        };
+    warnings = lib.mkIf (cfg.smu == "intel" || cfg.smu == "generic") [
+      "services.gamerun.smu = \"${cfg.smu}\" currently provides no SMU tuning driver; only launching and telemetry run."
+    ];
+
+    users.groups.gamemode = lib.mkIf (cfg.smu == "ryzen" && cfg.authMode == "gamemode-group") { };
+
+    # Setuid wrapper for ryzenadj supporting either gamemode-group restriction or world setuid execution
+    security.wrappers.ryzenadj = lib.mkIf (cfg.smu == "ryzen") (
+      {
+        source = "${pkgs.ryzenadj}/bin/ryzenadj";
+        owner = "root";
+        setuid = true;
+      }
+      // (
+        if cfg.authMode == "gamemode-group" then
+          {
+            group = "gamemode";
+            permissions = "u=rwxs,g=rx,o=";
+          }
+        else
+          {
+            group = "root";
+            permissions = "u=rwxs,g=rx,o=x";
+          }
+      )
+    );
 
     # enable gamemode service automatically when registering custom hooks
     programs.gamemode = lib.mkIf cfg.hooks {
