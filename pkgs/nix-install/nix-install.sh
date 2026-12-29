@@ -4,7 +4,9 @@ set -euo pipefail
 # Argument Parsing
 DRY_RUN=false
 FLAKE_DIR="${NIX_INSTALL_FLAKE:-.}"
-DEST_SUBDIR="${NIX_INSTALL_DEST_SUBDIR:-${DOTFILES_SUBDIR:-dev/dotfiles}}"
+DEST_SUBDIR="${NIX_INSTALL_DEST_SUBDIR:-dotfiles}"
+DISKO_FLAKE="${NIX_INSTALL_DISKO_FLAKE:-github:nix-community/disko}"
+HM_FLAKE="${NIX_INSTALL_HM_FLAKE:-github:nix-community/home-manager}"
 
 usage() {
   cat <<EOF
@@ -14,7 +16,7 @@ Usage: nix-install [OPTIONS]
 
 Options:
   -f, --flake <dir>     Path to NixOS flake directory (default: .)
-  -d, --dest <subdir>   Target subdir under /home/<user> (default: dev/dotfiles)
+  -d, --dest <subdir>   Target subdir under /home/<user> (default: dotfiles)
   -n, --dry-run         Simulate execution without modifying disk
   -h, --help            Show this help message and exit
 EOF
@@ -58,12 +60,21 @@ ui_info() {
   gum style --foreground 46 -- "[INFO] $1"
 }
 ui_warn() { gum style --foreground 208 -- "[WARN] $1"; }
-ui_error() { gum style --foreground 196 -- "[ERROR] $1"; }
+ui_error() { gum style --foreground 196 -- "[ERROR] $1" >&2; }
 ui_success() {
   echo ""
   gum style --foreground 46 -- "[OK] $1"
 }
 ui_confirm() { gum confirm "$1"; }
+
+run_logged() {
+  local label="$1"
+  shift
+  if ! "$@" 2>&1 | tee -a "$LOG_FILE"; then
+    ui_error "$label failed! Check $LOG_FILE for details."
+    return 1
+  fi
+}
 
 # Initialization & Validation
 if $DRY_RUN; then
@@ -79,8 +90,10 @@ if [[ ! -f "$FLAKE_DIR/flake.nix" ]]; then
 fi
 cd "$FLAKE_DIR"
 
-mkdir -p logs
-LOG_FILE="$(pwd)/logs/install-$(date +%Y%m%d-%H%M%S).log"
+LOG_DIR="${NIX_INSTALL_LOG_DIR:-${TMPDIR:-/tmp}/nix-install-logs}"
+mkdir -p "$LOG_DIR"
+chmod 700 "$LOG_DIR"
+LOG_FILE="$LOG_DIR/install-$(date +%Y%m%d-%H%M%S).log"
 ui_warn "Output is logged to: $LOG_FILE"
 echo ""
 
@@ -89,7 +102,7 @@ gum style --foreground 212 ">> Select NixOS Host:" >&2
 HOST=$(nix eval --json .#nixosConfigurations --apply builtins.attrNames | jq -r '.[]' | gum choose || true)
 [[ -z "$HOST" ]] && exit 0
 
-gum style --foreground 212 ">> Select Home-Manager User:" >&2
+gum style --foreground 212 ">> Select Home-Manager Profile:" >&2
 USERNAME=$(nix eval --json .#homeConfigurations --apply builtins.attrNames | jq -r '.[]' | gum choose || true)
 [[ -z "$USERNAME" ]] && exit 0
 
@@ -113,11 +126,12 @@ while IFS= read -r task; do
   "Format Disk (Disko)")
     ui_info "Partitioning with Disko (hosts/$HOST/disko.nix)..."
     if [[ ! -f "./hosts/$HOST/disko.nix" ]]; then
-      ui_error "disko.nix not found for $HOST! Skipping."
+      ui_error "disko.nix not found for $HOST!"
+      exit 1
     elif $DRY_RUN; then
-      ui_warn "[DRY-RUN] Would run: sudo nix run github:nix-community/disko -- --mode disko ./hosts/$HOST/disko.nix"
+      ui_warn "[DRY-RUN] Would run: sudo nix run $DISKO_FLAKE -- --mode disko ./hosts/$HOST/disko.nix"
     else
-      sudo nix run github:nix-community/disko -- --mode disko "./hosts/$HOST/disko.nix" 2>&1 | tee -a "$LOG_FILE" >/dev/null || ui_error "Disko failed! Check logs."
+      run_logged "Disko" sudo nix run "$DISKO_FLAKE" -- --mode disko "./hosts/$HOST/disko.nix"
     fi
     ;;
   "Generate Hardware Config")
@@ -128,7 +142,7 @@ while IFS= read -r task; do
       ui_warn "[DRY-RUN] Would run: sudo nixos-generate-config --no-filesystems --root /mnt"
       ui_warn "[DRY-RUN] Would copy /mnt/etc/nixos/hardware-configuration.nix to $target"
     else
-      sudo nixos-generate-config --no-filesystems --root /mnt 2>&1 | tee -a "$LOG_FILE" >/dev/null
+      run_logged "nixos-generate-config" sudo nixos-generate-config --no-filesystems --root /mnt
       if [[ ! -d "./hosts/$HOST" ]]; then
         ui_info "Detected new host. Creating directory ./hosts/$HOST/"
         mkdir -p "./hosts/$HOST"
@@ -151,9 +165,9 @@ while IFS= read -r task; do
     if $DRY_RUN; then
       ui_warn "[DRY-RUN] Would run: sudo nixos-install --flake .#$HOST --no-root-passwd"
       ui_warn "[DRY-RUN] Would run: sudo nixos-enter -c 'passwd root' & 'passwd $USERNAME'"
-      ui_warn "[DRY-RUN] Would copy dotfiles to /mnt$DOTFILES_DEST"
+      ui_warn "[DRY-RUN] Would copy flake to /mnt$DOTFILES_DEST"
     else
-      sudo nixos-install --flake ".#$HOST" --no-root-passwd 2>&1 | tee -a "$LOG_FILE" >/dev/null || ui_error "nixos-install failed! Check logs."
+      run_logged "nixos-install" sudo nixos-install --flake ".#$HOST" --no-root-passwd
 
       gum style --foreground 212 ">> Enter new password for root:"
       sudo nixos-enter -c "passwd root"
@@ -161,19 +175,19 @@ while IFS= read -r task; do
       gum style --foreground 212 ">> Enter new password for $USERNAME:"
       sudo nixos-enter -c "passwd $USERNAME"
 
-      ui_info "Copying dotfiles to persistent storage..."
+      ui_info "Copying flake to persistent storage..."
       sudo mkdir -p "/mnt$(dirname "$DOTFILES_DEST")"
       sudo rm -rf "/mnt$DOTFILES_DEST"
       sudo cp -a . "/mnt$DOTFILES_DEST"
-      sudo nixos-enter -- chown -R "$USERNAME:users" "$DOTFILES_DEST" 2>&1 | tee -a "$LOG_FILE" >/dev/null || ui_error "Failed to copy dotfiles!"
+      run_logged "dotfiles chown" sudo nixos-enter -- sh -c "chown -R '$USERNAME':\"\$(id -gn '$USERNAME')\" '$DOTFILES_DEST'"
     fi
     ;;
   "Install Home-Manager")
     ui_info "Installing Home-Manager (.#$USERNAME)..."
     if $DRY_RUN; then
-      ui_warn "[DRY-RUN] Would run: sudo nixos-enter -- su - $USERNAME -c 'nix run github:nix-community/home-manager -- switch --flake $DOTFILES_DEST#$USERNAME'"
+      ui_warn "[DRY-RUN] Would run: sudo nixos-enter -- su - $USERNAME -c 'nix run $HM_FLAKE -- switch --flake $DOTFILES_DEST#$USERNAME'"
     else
-      sudo nixos-enter -- su - "$USERNAME" -c "nix run github:nix-community/home-manager -- switch --flake '$DOTFILES_DEST#$USERNAME'" 2>&1 | tee -a "$LOG_FILE" >/dev/null || ui_error "Home-Manager failed! Check logs."
+      run_logged "Home-Manager" sudo nixos-enter -- su - "$USERNAME" -c "nix run '$HM_FLAKE' -- switch --flake '$DOTFILES_DEST#$USERNAME'"
     fi
     ;;
   "Setup Secure Boot")
@@ -183,7 +197,7 @@ while IFS= read -r task; do
     elif ! sudo nixos-enter -c "command -v sbctl >/dev/null 2>&1"; then
       ui_warn "sbctl not present in installed system; skipping Secure Boot enrollment."
     else
-      sudo nixos-enter -c "sbctl create-keys && sbctl enroll-keys -m" 2>&1 | tee -a "$LOG_FILE" >/dev/null || ui_error "Secure Boot setup failed! Check logs."
+      run_logged "Secure Boot" sudo nixos-enter -c "sbctl create-keys && sbctl enroll-keys -m"
     fi
     ;;
   esac
