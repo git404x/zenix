@@ -57,7 +57,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          flags=(--verify)
+          set -euo pipefail
+          flags=(--verify --allow-partial)
           if [[ "${{ inputs.dry_run }}" == "true" ]]; then
             flags+=(--dry-run)
           else
@@ -67,11 +68,18 @@ jobs:
 
       - name: push verified updates
         id: push
-        if: ${{ !cancelled() && steps.run.outputs.updated == 'true' }}
+        if: steps.run.outputs.updated == 'true'
         run: |
+          set -euo pipefail
           git pull --rebase origin main
           git push origin main
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: report failed packages
+        if: steps.run.outputs.failed != ''
+        run: |
+          echo "::error title=Package updates failed::Rolled back failed packages: ${{ steps.run.outputs.failed }}"
+          exit 1
 
   cache:
     needs: update

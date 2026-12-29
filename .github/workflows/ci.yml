@@ -42,18 +42,40 @@ jobs:
 
       - name: lint and format check
         run: |
+          set -euo pipefail
           git ls-files -z '*.nix' | xargs -0 nix fmt -- --check
-          nix shell nixpkgs#python3Packages.flake8 nixpkgs#actionlint -c bash -c '
-            flake8 --ignore=E501,W503 lib/update/updater.py
-            actionlint
-          '
+          nix shell \
+            nixpkgs#deadnix \
+            nixpkgs#statix \
+            nixpkgs#yq-go \
+            nixpkgs#python3Packages.flake8 \
+            nixpkgs#actionlint \
+            nixpkgs#shellcheck \
+            -c bash -euo pipefail <<'EOF'
+          deadnix --fail .
+          statix check .
+          yq -e . .github/actions/nix/action.yml .github/workflows/*.yml >/dev/null
+          flake8 --ignore=E501,W503 lib/update/updater.py
+          actionlint
+          mapfile -t scripts < <(git ls-files '*.sh' ':!pkgs/*/src/*.sh')
+          ((${#scripts[@]} == 0)) || shellcheck -S warning "${scripts[@]}"
+          EOF
 
       - name: flake check
-        run: nix flake check --no-build --all-systems --accept-flake-config
+        run: |
+          set -euo pipefail
+          nix flake check --no-build --all-systems --accept-flake-config --option allow-import-from-derivation false
+          sys=$(nix eval --raw --impure --expr builtins.currentSystem)
+          mapfile -t check_attrs < <(
+            nix eval --json --accept-flake-config .#checks --apply "c: builtins.attrNames (c.\"${sys}\" or {})" \
+              | jq -r --arg sys "$sys" '.[] | ".#checks.\($sys)." + .'
+          )
+          ((${#check_attrs[@]} == 0)) || nix build --accept-flake-config --no-link "${check_attrs[@]}"
 
       - name: discover build targets
         id: plan
         run: |
+          set -euo pipefail
           raw=$(nix eval --json --accept-flake-config --impure --file .github/ci.nix)
           count=$(jq 'length' <<< "$raw")
           targets=$(jq -c '{ include: . }' <<< "$raw")
@@ -87,8 +109,18 @@ jobs:
           name: ${{ env.CACHIX_NAME }}
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
+      - name: warn if cachix token missing
+        if: github.event_name != 'pull_request'
+        env:
+          HAS_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" != "true" ]]; then
+            echo "::warning title=Cachix disabled::CACHIX_AUTH_TOKEN secret is not set on ${{ github.repository }}"
+          fi
+
       - name: build package
         run: |
+          set -euo pipefail
           mkdir -p logs
           nix build --accept-flake-config --no-link ".#${{ matrix.target }}" 2>&1 | tee "logs/${{ matrix.slug }}.log"
 

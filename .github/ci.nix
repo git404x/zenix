@@ -3,6 +3,7 @@ let
   pkg = if pkgEnv == "" then null else pkgEnv;
   zenix = builtins.getFlake (toString ../.);
   inherit (zenix.inputs.nixpkgs) lib;
+  zenixLib = import "${zenix}/lib" { inherit lib; };
 
   runners = {
     x86_64-linux = "ubuntu-latest";
@@ -16,7 +17,11 @@ let
       let
         drvPath = builtins.unsafeDiscardStringContext drv.drvPath;
       in
-      if !(lib.isDerivation drv) || name == "default" || builtins.any (x: x.drvPath == drvPath) acc then
+      if
+        !(lib.isDerivation drv)
+        || lib.hasSuffix "-unwrapped" name
+        || builtins.any (x: x.drvPath == drvPath) acc
+      then
         acc
       else
         acc ++ [ { inherit name drvPath sys; } ]
@@ -26,21 +31,15 @@ let
     sys:
     let
       pkgs = zenix.inputs.nixpkgs.legacyPackages.${sys};
-      dir = "${zenix}/pkgs/${toString pkg}";
-      overlayFn =
-        if builtins.pathExists (dir + "/overlay.nix") then
-          import (dir + "/overlay.nix")
-        else if builtins.pathExists (dir + "/default.nix") then
-          final: _prev: { ${pkg} = final.callPackage dir { }; }
-        else
-          _final: _prev: { };
-      overlayFinal = (ourPkgs // pkgs) // {
+      allPkgs = zenixLib.applyOverlay {
+        overlay = zenix.overlays.default;
+        inherit pkgs;
+      };
+      overlayFinal = (pkgs // allPkgs) // {
         callPackage = pkgs.newScope overlayFinal;
       };
-      ourPkgs = overlayFn overlayFinal pkgs;
-      avail = lib.filterAttrs (_: drv: lib.meta.availableOn pkgs.stdenv.hostPlatform drv) (
-        lib.filterAttrs (_: lib.isDerivation) ourPkgs
-      );
+      pkgOnly = (zenixLib.pkgOverlay "${zenix}/pkgs/${toString pkg}" (toString pkg)) overlayFinal pkgs;
+      avail = zenixLib.availablePackages pkgs (builtins.intersectAttrs pkgOnly allPkgs);
     in
     map (x: "packages.${sys}.${x.name}") (dedupByDrv sys avail);
 
