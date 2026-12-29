@@ -1,0 +1,82 @@
+{
+  lib,
+  stdenv,
+  makeWrapper,
+  jq,
+  procps,
+  ryzenadj ? null,
+  gamemode,
+  gamescope,
+  mangohud,
+  util-linux,
+  coreutils,
+  bash,
+  shellcheck,
+}:
+
+stdenv.mkDerivation rec {
+  pname = "gamerun";
+  version = "1.5.0";
+
+  src = ./.;
+
+  nativeBuildInputs = [
+    makeWrapper
+    shellcheck
+  ];
+
+  doCheck = true;
+
+  checkPhase = ''
+    runHook preCheck
+    shellcheck -S warning -x -s bash -P src src/main.sh
+    runHook postCheck
+  '';
+
+  dontBuild = true;
+
+  installPhase = ''
+    runHook preInstall
+
+    install -Dm755 src/main.sh $out/bin/gamerun
+    install -Dm644 profiles.json $out/share/gamerun/profiles.json
+
+    mkdir -p $out/lib/gamerun
+    install -Dm644 src/config.sh $out/lib/gamerun/config.sh
+    install -Dm644 src/ui.sh $out/lib/gamerun/ui.sh
+    install -Dm644 src/power.sh $out/lib/gamerun/power.sh
+    install -Dm644 src/log.sh $out/lib/gamerun/log.sh
+    install -Dm644 src/launch.sh $out/lib/gamerun/launch.sh
+    install -Dm644 src/bench.sh $out/lib/gamerun/bench.sh
+
+    wrapProgram $out/bin/gamerun \
+      --set GAMERUN_BIN "$out/bin/gamerun" \
+      --set GAMERUN_LIB_DIR "$out/lib/gamerun" \
+      --set GAMERUN_DATA_DIR "$out/share/gamerun" \
+      --set GAMERUN_VERSION "${version}" \
+      --prefix PATH : ${
+        lib.makeBinPath (
+          [
+            jq
+            procps
+            gamemode
+            gamescope
+            mangohud
+            util-linux
+            coreutils
+            bash
+          ]
+          ++ lib.optional (ryzenadj != null && lib.meta.availableOn stdenv.hostPlatform ryzenadj) ryzenadj
+        )
+      }
+
+    runHook postInstall
+  '';
+
+  meta = with lib; {
+    description = "AMD APU power governor, watchdog enforcer, and game launcher";
+    license = licenses.mit;
+    platforms = platforms.linux;
+    mainProgram = "gamerun";
+  };
+}
