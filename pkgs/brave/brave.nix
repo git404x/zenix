@@ -56,10 +56,19 @@
   version,
   hash,
   url,
-  commandLineArgs ? "",
+  platforms ? [
+    "x86_64-linux"
+    "aarch64-linux"
+  ],
+  commandLineArgs ? [ ],
 }:
 
 let
+  flagArgs =
+    if builtins.isList commandLineArgs then
+      commandLineArgs
+    else
+      lib.filter (s: s != "") (lib.splitString " " commandLineArgs);
   deps = [
     alsa-lib
     at-spi2-atk
@@ -219,7 +228,7 @@ stdenv.mkDerivation {
       --set CHROME_WRAPPER "${pname}"
       --add-flags "\''${NIXOS_OZONE_WL:+\''${WAYLAND_DISPLAY:+--ozone-platform-hint=auto}}"
       ${lib.optionalString vulkanSupport "--prefix XDG_DATA_DIRS : \"${addDriverRunpath.driverLink}/share\""}
-      --add-flags ${lib.escapeShellArg commandLineArgs}
+      ${lib.concatMapStringsSep " " (arg: "--add-flags ${lib.escapeShellArg arg}") flagArgs}
     )
   '';
 
@@ -227,9 +236,12 @@ stdenv.mkDerivation {
     homepage = "https://brave.com/";
     description = "Privacy-oriented browser - ${pname}";
     license = licenses.mpl20;
-    platforms = [
-      "x86_64-linux"
-      "aarch64-linux"
+    inherit platforms;
+    maintainers = [
+      {
+        name = "git404x";
+        github = "git404x";
+      }
     ];
     mainProgram = pname;
   };

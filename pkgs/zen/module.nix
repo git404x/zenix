@@ -111,7 +111,8 @@ if isHomeManager then
 
     config = lib.mkIf cfg.enable (
       let
-        desktopFile = "${cfg.package.meta.mainProgram or "zen"}.desktop";
+        prog = if cfg.package != null then cfg.package.meta.mainProgram or "zen" else "zen";
+        desktopFile = "${prog}.desktop";
         mimeTypes = [
           "text/html"
           "text/xml"
@@ -131,7 +132,7 @@ if isHomeManager then
           );
         }
         (lib.mkIf cfg.setAsDefaultBrowser {
-          home.sessionVariables.BROWSER = cfg.package.meta.mainProgram or "zen";
+          home.sessionVariables.BROWSER = prog;
           xdg.mimeApps.defaultApplications = lib.genAttrs mimeTypes (_: [ desktopFile ]);
         })
       ]
@@ -151,11 +152,17 @@ else
         ExtensionSettings = extensionListToSettings lib cfg.extensions;
       })
       // cfg.policies;
-    wrappedPackage =
-      if cfg.nativeMessagingHosts.packages != [ ] then
-        cfg.package.override { nativeMessagingHosts = cfg.nativeMessagingHosts.packages; }
-      else
-        cfg.package;
+    extraPoliciesFile = (pkgs.formats.json { }).generate "zen-policies.json" {
+      policies = allPolicies;
+    };
+    overrideArgs =
+      lib.optionalAttrs (cfg.nativeMessagingHosts.packages != [ ]) {
+        nativeMessagingHosts = cfg.nativeMessagingHosts.packages;
+      }
+      // lib.optionalAttrs (allPolicies != { }) {
+        extraPoliciesFiles = [ extraPoliciesFile ];
+      };
+    wrappedPackage = if overrideArgs != { } then cfg.package.override overrideArgs else cfg.package;
   in
   {
     options.programs.zen-browser = {
@@ -191,10 +198,5 @@ else
 
     config = lib.mkIf cfg.enable {
       environment.systemPackages = [ wrappedPackage ];
-
-      environment.etc = lib.mkIf (allPolicies != { }) {
-        "zen/policies/policies.json".text = builtins.toJSON { policies = allPolicies; };
-        "firefox/policies/policies.json".text = builtins.toJSON { policies = allPolicies; };
-      };
     };
   }

@@ -11,13 +11,15 @@ let
 in
 {
   nixos =
-    { config, ... }:
+    { config, lib, ... }:
     {
       programs.zen-browser = sharedCfg;
       assertions = [
         {
-          assertion = builtins.stringLength config.environment.etc."zen/policies/policies.json".text > 2;
-          message = "pkgs/zen check: missing NixOS policy file";
+          assertion = lib.any (
+            p: (p.pname or "") == "zen-browser" && p.drvPath != config.programs.zen-browser.package.drvPath
+          ) config.environment.systemPackages;
+          message = "pkgs/zen check: NixOS package was not policy-wrapped";
         }
         {
           assertion = builtins.stringLength config.programs.zen-browser.package.drvPath > 0;

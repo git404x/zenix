@@ -5,9 +5,6 @@
   fetchzip,
   wrapFirefox,
   autoPatchelfHook,
-  wrapGAppsHook3,
-  makeDesktopItem,
-  copyDesktopItems,
   gtk3,
   alsa-lib,
   curl,
@@ -43,9 +40,7 @@ let
         };
 
         nativeBuildInputs = [
-          wrapGAppsHook3
           autoPatchelfHook
-          copyDesktopItems
         ];
 
         buildInputs = [
@@ -64,42 +59,6 @@ let
         appendRunpaths = [
           "${libGL}/lib"
           "${pipewire}/lib"
-        ];
-
-        desktopItems = [
-          (makeDesktopItem {
-            name = "zen${nameSuffix}";
-            desktopName = variantName;
-            genericName = "Web Browser";
-            comment = "Experience tranquillity while browsing the web";
-            exec = "zen${nameSuffix} %u";
-            icon = "zen${nameSuffix}";
-            terminal = false;
-            categories = [
-              "Network"
-              "WebBrowser"
-            ];
-            mimeTypes = [
-              "text/html"
-              "text/xml"
-              "application/xhtml+xml"
-              "application/vnd.mozilla.xul+xml"
-              "x-scheme-handler/http"
-              "x-scheme-handler/https"
-              "application/pdf"
-            ];
-            startupWMClass = "zen${nameSuffix}";
-            actions = {
-              new-window = {
-                name = "New Window";
-                exec = "zen${nameSuffix} --new-window %u";
-              };
-              new-private-window = {
-                name = "New Private Window";
-                exec = "zen${nameSuffix} --private-window %u";
-              };
-            };
-          })
         ];
 
         installPhase = ''
@@ -122,7 +81,7 @@ let
         passthru = {
           inherit gtk3;
           binaryName = "zen${nameSuffix}";
-          applicationName = "zen${nameSuffix}";
+          applicationName = variantName;
           libName = "zen";
           ffmpegSupport = true;
           alsaSupport = true;
@@ -134,9 +93,12 @@ let
           description = "${variantName} - Experience tranquillity while browsing the web";
           homepage = "https://zen-browser.app";
           license = licenses.mpl20;
-          platforms = [
-            "x86_64-linux"
-            "aarch64-linux"
+          platforms = builtins.attrNames versions.${variant};
+          maintainers = [
+            {
+              name = "git404x";
+              github = "git404x";
+            }
           ];
           mainProgram = "zen${nameSuffix}";
         };

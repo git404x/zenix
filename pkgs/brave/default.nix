@@ -12,5 +12,11 @@ lib.mapAttrs (
   let
     cfg = perArch.${system} or (throw "pkgs/brave: unsupported system '${system}' for '${pname}'");
   in
-  pkgs.callPackage ./brave.nix (cfg // { inherit pname; })
+  pkgs.callPackage ./brave.nix (
+    cfg
+    // {
+      inherit pname;
+      platforms = builtins.attrNames perArch;
+    }
+  )
 ) versions

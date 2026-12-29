@@ -59,9 +59,7 @@ let
 
   wrappedPackage =
     if cfg.commandLineArgs != [ ] then
-      cfg.package.override {
-        commandLineArgs = lib.concatStringsSep " " cfg.commandLineArgs;
-      }
+      cfg.package.override { inherit (cfg) commandLineArgs; }
     else
       cfg.package;
 in
@@ -71,8 +69,8 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.bravePackages.brave-origin;
-      defaultText = lib.literalExpression "pkgs.bravePackages.brave-origin";
+      default = (pkgs.bravePackages or (pkgs.callPackage ./default.nix { })).brave-origin;
+      defaultText = lib.literalExpression "pkgs.bravePackages.brave-origin or (pkgs.callPackage ./default.nix { }).brave-origin";
       description = "The Brave variant package to install.";
     };
 
