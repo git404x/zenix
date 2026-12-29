@@ -15,12 +15,14 @@
     "x86_64-linux": {
       "version": "1.29t",
       "url": "https://github.com/zen-browser/desktop/releases/download/twilight-1/zen.linux-x86_64.tar.xz",
-      "hash": "sha256-b8pZseV2wkAOL6RxQAA9pG7x9eUy6rTrH3aJx8GB40o="
+      "hash": "sha256-b8pZseV2wkAOL6RxQAA9pG7x9eUy6rTrH3aJx8GB40o=",
+      "assetDigest": "sha256:0ba4c2ba6ad98d73ad8d0797fc6936ad2f7f302247995c9c52426b032650f802"
     },
     "aarch64-linux": {
       "version": "1.29t",
       "url": "https://github.com/zen-browser/desktop/releases/download/twilight-1/zen.linux-aarch64.tar.xz",
-      "hash": "sha256-tgzS9k/TnFK8oornzR4feFj91gKUuvXS0vrZNk6/bTE="
+      "hash": "sha256-tgzS9k/TnFK8oornzR4feFj91gKUuvXS0vrZNk6/bTE=",
+      "assetDigest": "sha256:2e713a1fb42d212afad884f02059478240dc9afdac0a82c3db985b7b60053f6e"
     }
   }
 }

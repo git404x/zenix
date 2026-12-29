@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
+import signal
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -17,6 +20,7 @@ from typing import Any, Callable
 SRI_RE = re.compile(r"^sha256-[A-Za-z0-9+/]{43}=$")
 HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 TRANSIENT_HTTP = {429, 500, 502, 503, 504}
+NIX_EXP = ["--extra-experimental-features", "nix-command flakes"]
 
 
 class UpdateError(RuntimeError):
@@ -71,7 +75,13 @@ def http_get(
             last_err = f"HTTP {err.code} for {url}: {detail}"
             if err.code not in TRANSIENT_HTTP or attempt == retries:
                 raise UpdateError(last_err) from err
-        except (urllib.error.URLError, TimeoutError) as err:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            http.client.HTTPException,
+            ssl.SSLError,
+            UnicodeDecodeError,
+        ) as err:
             last_err = f"network error for {url}: {err}"
             if attempt == retries:
                 raise UpdateError(last_err) from err
@@ -123,7 +133,7 @@ def hex_to_sri(label: str, hex_digest: str) -> str:
 
 
 def prefetch_sri(label: str, url: str, unpack: bool = False) -> str:
-    cmd = ["nix", "store", "prefetch-file", "--extra-experimental-features", "nix-command", "--json"]
+    cmd = ["nix", "store", "prefetch-file", *NIX_EXP, "--json"]
     if unpack:
         cmd.append("--unpack")
     cmd.append(url)
@@ -149,10 +159,12 @@ def load_json(path: Path, default: Any = None) -> Any:
 def atomic_write_json(path: Path, data: Any) -> None:
     payload = json.dumps(data, indent=2) + "\n"
     json.loads(payload)
+    mode = (path.stat().st_mode & 0o777) if path.exists() else 0o644
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
+        os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)
     except Exception:
         if os.path.exists(tmp_name):
@@ -164,12 +176,13 @@ def normalize_entries(pkg: str, data: Any) -> dict[str, tuple[str, dict[str, str
     if not isinstance(data, dict):
         return {}
     if isinstance(data.get("version"), str):
-        digest = str(data.get("hash") or data.get("rev") or "")
+        digest = f"{data.get('hash') or ''}:{data.get('rev') or ''}"
         return {pkg: (data["version"], {"src": digest})}
     out: dict[str, tuple[str, dict[str, str]]] = {}
     for key, val in data.items():
         if isinstance(val, dict) and isinstance(val.get("version"), str):
-            out[key] = (val["version"], {"src": str(val.get("hash") or val.get("rev") or "")})
+            digest = f"{val.get('hash') or ''}:{val.get('rev') or ''}"
+            out[key] = (val["version"], {"src": digest})
         elif isinstance(val, dict):
             arches = {
                 arch: entry
@@ -202,6 +215,8 @@ def diff_versions(pkg: str, old: Any, new: Any) -> list[str]:
             scope = ",".join(changed) if changed and changed != ["src"] else ""
             suffix = f" ({scope} hash refreshed)" if scope else " (hash refreshed)"
             lines.append(f"{key}: {new_ver}{suffix}")
+    for key in sorted(set(old_map) - set(new_map)):
+        lines.append(f"{key}: {old_map[key][0]} -> <removed>")
     return lines
 
 
@@ -233,6 +248,8 @@ def handle_github_deb_releases(pkg: str, pkg_dir: Path, spec: dict[str, Any]) ->
     log("fetch", f"{pkg}: polling {repo} releases (up to {max_pages} page(s))")
     for page in range(1, max_pages + 1):
         releases = gh_api(f"repos/{repo}/releases?per_page=100&page={page}")
+        if not releases:
+            break
         for release in releases:
             if release.get("draft"):
                 continue
@@ -261,7 +278,7 @@ def handle_github_deb_releases(pkg: str, pkg_dir: Path, spec: dict[str, Any]) ->
         per_sys: dict[str, dict[str, str]] = {}
         for nix_sys, deb_arch in platforms.items():
             asset = found[(prefix, deb_arch)]
-            match = re.search(rf"_([0-9.]+)_{re.escape(deb_arch)}\.deb$", asset["name"])
+            match = re.search(rf"_([0-9][0-9A-Za-z.+~-]*?)_{re.escape(deb_arch)}\.deb$", asset["name"])
             if not match:
                 raise UpdateError(f"{pkg}: cannot extract version from asset {asset['name']!r}")
             ver = match.group(1)
@@ -287,35 +304,55 @@ def handle_github_deb_releases(pkg: str, pkg_dir: Path, spec: dict[str, Any]) ->
     return lock_file, existing, result
 
 
+def _release_assets_by_name(release: dict[str, Any]) -> dict[str, dict[str, str]]:
+    return {
+        a["name"]: {
+            "url": a["browser_download_url"],
+            "digest": str(a.get("digest") or a.get("updated_at") or ""),
+        }
+        for a in (release.get("assets") or [])
+        if a.get("name") and a.get("browser_download_url")
+    }
+
+
 def handle_github_release_assets(pkg: str, pkg_dir: Path, spec: dict[str, Any]) -> tuple[Path, Any, Any]:
     repo = require_str(f"{pkg}.spec.repo", spec.get("repo"))
     variants: dict[str, dict[str, Any]] = spec["variants"]
     assets_map: dict[str, str] = spec["assets"]
     lock_file = pkg_dir / spec.get("lockFile", "versions.json")
     existing = load_json(lock_file, default={})
+    required_assets = set(assets_map.values())
 
     result: dict[str, dict[str, dict[str, str]]] = {}
     for variant, cfg in variants.items():
         mode = require_str(f"{pkg}.{variant}.mode", cfg.get("mode"))
         rolling = bool(cfg.get("rolling", mode == "tag"))
+        release = None
         if mode == "releases":
             per_page = int(cfg.get("perPage", 15))
+            max_pages = max(1, int(cfg.get("maxPages", 3)))
             allow_pre = bool(cfg.get("allowPrerelease", True))
             tag_re = re.compile(require_str(f"{pkg}.{variant}.tagRegex", cfg.get("tagRegex")))
             log("fetch", f"{pkg}: polling {repo} releases ({variant})")
-            releases = gh_api(f"repos/{repo}/releases?per_page={per_page}")
-            release = next(
-                (
-                    r
-                    for r in releases
-                    if not r.get("draft")
-                    and (allow_pre or not r.get("prerelease"))
-                    and tag_re.search(r.get("tag_name") or "")
-                ),
-                None,
-            )
+            for page in range(1, max_pages + 1):
+                releases = gh_api(f"repos/{repo}/releases?per_page={per_page}&page={page}")
+                if not releases:
+                    break
+                release = next(
+                    (
+                        r
+                        for r in releases
+                        if not r.get("draft")
+                        and (allow_pre or not r.get("prerelease"))
+                        and tag_re.search(r.get("tag_name") or "")
+                        and required_assets.issubset(_release_assets_by_name(r))
+                    ),
+                    None,
+                )
+                if release is not None:
+                    break
             if release is None:
-                raise UpdateError(f"{pkg}: no matching release for variant {variant!r}")
+                raise UpdateError(f"{pkg}: no matching release with required assets for variant {variant!r}")
             ver = require_str(f"{pkg}.{variant}.version", release.get("tag_name"))
         elif mode == "tag":
             tag = require_str(f"{pkg}.{variant}.tag", cfg.get("tag"))
@@ -326,25 +363,27 @@ def handle_github_release_assets(pkg: str, pkg_dir: Path, spec: dict[str, Any]) 
             match = ver_re.search(title)
             if not match:
                 raise UpdateError(f"{pkg}: version regex {ver_re.pattern!r} did not match {title!r}")
-            ver = match.group(0)
+            ver = match.group(1) if match.lastindex else match.group(0)
         else:
             raise UpdateError(f"{pkg}: unsupported release mode {mode!r} for variant {variant!r}")
 
-        by_name = {
-            a.get("name"): a.get("browser_download_url")
-            for a in (release.get("assets") or [])
-            if a.get("name") and a.get("browser_download_url")
-        }
+        by_name = _release_assets_by_name(release)
         per_sys: dict[str, dict[str, str]] = {}
         for nix_sys, asset_name in assets_map.items():
-            url = require_str(f"{variant}.{nix_sys}.asset({asset_name})", by_name.get(asset_name))
+            asset = by_name.get(asset_name)
+            url = require_str(f"{variant}.{nix_sys}.asset({asset_name})", asset["url"] if asset else None)
+            asset_stamp = asset["digest"] if asset else ""
             cur = existing.get(variant, {}).get(nix_sys) if isinstance(existing.get(variant), dict) else None
-            if not rolling and is_valid_cached(cur, url, ver):
+            stamp_match = bool(asset_stamp) and isinstance(cur, dict) and cur.get("assetDigest") == asset_stamp
+            if is_valid_cached(cur, url, ver) and (not rolling or stamp_match):
                 digest = cur["hash"]
             else:
                 log("hash", f"{pkg}: prefetching {variant} {ver} ({nix_sys})")
                 digest = prefetch_sri(f"{variant}.{nix_sys}", url, unpack=True)
-            per_sys[nix_sys] = {"version": ver, "url": url, "hash": digest}
+            entry = {"version": ver, "url": url, "hash": digest}
+            if rolling and asset_stamp:
+                entry["assetDigest"] = asset_stamp
+            per_sys[nix_sys] = entry
         result[variant] = per_sys
 
     return lock_file, existing, result
@@ -432,18 +471,43 @@ HANDLERS: dict[str, Callable[[str, Path, dict[str, Any]], tuple[Path, Any, Any]]
 }
 
 
-def run_custom_update_nix(repo_root: Path, pkg: str, pkg_dir: Path) -> None:
-    expr = (
-        f'let zenix = builtins.getFlake "{repo_root}"; '
-        f'pkgs = zenix.inputs.nixpkgs.legacyPackages.${{builtins.currentSystem}}; '
-        f'updateLib = import "${{zenix}}/lib/update" {{ inherit zenix pkgs; }}; '
-        f'fn = import "${{zenix}}/pkgs/{pkg}/update.nix"; '
-        f'args = builtins.functionArgs fn; '
-        f'all = {{ inherit zenix pkgs updateLib; inherit (pkgs) lib; pkgDir = "${{zenix}}/pkgs/{pkg}"; }}; '
-        f'in fn (pkgs.lib.intersectAttrs args all)'
+def mark_pkg_intent(repo_root: Path, pkg: str) -> list[str]:
+    proc = run_cmd(
+        ["git", "ls-files", "--others", "--exclude-standard", "--", f"pkgs/{pkg}"],
+        cwd=repo_root,
+        check=False,
     )
-    out = run_cmd(["nix", "build", "--accept-flake-config", "--impure", "--no-link", "--print-out-paths", "--expr", expr]).stdout.strip()
-    bin_path = Path(out)
+    untracked = [line for line in proc.stdout.splitlines() if line]
+    if untracked:
+        run_cmd(["git", "add", "-N", "--", *untracked], cwd=repo_root, check=False)
+    return untracked
+
+
+def clear_pkg_intent(repo_root: Path, paths: list[str]) -> None:
+    if paths:
+        run_cmd(["git", "reset", "-q", "HEAD", "--", *paths], cwd=repo_root, check=False)
+
+
+def run_custom_update_nix(repo_root: Path, pkg: str, pkg_dir: Path) -> None:
+    root_nix = json.dumps(str(repo_root))
+    pkg_nix = json.dumps(pkg)
+    expr = (
+        f"let zenix = builtins.getFlake {root_nix}; "
+        f"pkgs = zenix.inputs.nixpkgs.legacyPackages.${{builtins.currentSystem}}; "
+        f"updateLib = import \"${{zenix}}/lib/update\" {{ inherit zenix pkgs; }}; "
+        f"pkgName = {pkg_nix}; "
+        f"fn = import \"${{zenix}}/pkgs/${{pkgName}}/update.nix\"; "
+        f"args = builtins.functionArgs fn; "
+        f"all = {{ inherit zenix pkgs updateLib; inherit (pkgs) lib; pkgDir = \"${{zenix}}/pkgs/${{pkgName}}\"; }}; "
+        f"in fn (pkgs.lib.intersectAttrs args all)"
+    )
+    out = run_cmd(
+        ["nix", "build", *NIX_EXP, "--accept-flake-config", "--impure", "--no-link", "--print-out-paths", "--expr", expr],
+        cwd=repo_root,
+    ).stdout.strip()
+    if not out:
+        raise UpdateError(f"{pkg}: update.nix produced no build output")
+    bin_path = Path(out.splitlines()[0])
     if bin_path.is_dir():
         candidates = sorted((bin_path / "bin").iterdir()) if (bin_path / "bin").is_dir() else []
         if not candidates:
@@ -459,26 +523,55 @@ def rollback_pkg(repo_root: Path, pkg: str) -> None:
     run_cmd(["git", "clean", "-fd", f"pkgs/{pkg}"], cwd=repo_root, check=False)
 
 
-def verify_pkg(repo_root: Path, pkg: str) -> None:
-    # Ensure any newly created files inside pkgs/<pkg> are visible to flake evaluation
-    run_cmd(["git", "add", "-N", "--", f"pkgs/{pkg}"], cwd=repo_root, check=False)
-    log("info", f"{pkg}: running flake check across all systems")
-    run_cmd(["nix", "flake", "check", "--no-build", "--all-systems", "--accept-flake-config"], cwd=repo_root)
+def verify_pkg(repo_root: Path, pkg: str, keep_intent: bool = False) -> None:
+    added_intent = mark_pkg_intent(repo_root, pkg)
+    try:
+        log("info", f"{pkg}: running flake check across all systems")
+        run_cmd(
+            [
+                "nix",
+                "flake",
+                "check",
+                *NIX_EXP,
+                "--no-build",
+                "--all-systems",
+                "--accept-flake-config",
+                "--option",
+                "allow-import-from-derivation",
+                "false",
+            ],
+            cwd=repo_root,
+        )
 
-    env = {**os.environ, "CI_PKG": pkg}
-    raw = run_cmd(
-        ["nix", "eval", "--json", "--accept-flake-config", "--impure", "--file", str(repo_root / ".github" / "ci.nix")],
-        cwd=repo_root,
-        env=env,
-    ).stdout
-    targets = json.loads(raw)
-    if targets:
-        log("info", f"{pkg}: building {len(targets)} native target(s): {', '.join(targets)}")
-        run_cmd(["nix", "build", "--accept-flake-config", "--no-link", *[f".#{t}" for t in targets]], cwd=repo_root)
+        env = {**os.environ, "CI_PKG": pkg}
+        raw = run_cmd(
+            [
+                "nix",
+                "eval",
+                *NIX_EXP,
+                "--json",
+                "--accept-flake-config",
+                "--impure",
+                "--file",
+                str(repo_root / ".github" / "ci.nix"),
+            ],
+            cwd=repo_root,
+            env=env,
+        ).stdout
+        targets = json.loads(raw)
+        if targets:
+            log("info", f"{pkg}: building {len(targets)} native target(s): {', '.join(targets)}")
+            run_cmd(
+                ["nix", "build", *NIX_EXP, "--accept-flake-config", "--no-link", *[f".#{t}" for t in targets]],
+                cwd=repo_root,
+            )
+    finally:
+        if not keep_intent:
+            clear_pkg_intent(repo_root, added_intent)
 
 
-def compute_pkg_diffs(repo_root: Path, pkg: str, pkg_dir: Path) -> list[str]:
-    for lock_name in ("versions.json", "sources.json"):
+def compute_pkg_diffs(repo_root: Path, pkg: str, pkg_dir: Path, lock_names: tuple[str, ...] = ("versions.json", "sources.json")) -> list[str]:
+    for lock_name in lock_names:
         lock_path = pkg_dir / lock_name
         if lock_path.exists():
             old_proc = run_cmd(["git", "show", f"HEAD:pkgs/{pkg}/{lock_name}"], cwd=repo_root, check=False)
@@ -501,6 +594,7 @@ def format_commit_msg(pkg: str, diffs: list[str]) -> str:
 def append_summary(summary_path: Path | None, lines: list[str]) -> None:
     if summary_path is None:
         return
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
     with summary_path.open("a", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
 
@@ -549,6 +643,16 @@ def main() -> int:
     append_summary(summary_path, ["## Package Update Report", ""])
     updated: list[str] = []
     failed: list[str] = []
+    active_ctx: dict[str, Any] = {"pkg": None, "pre_dirty": False}
+
+    def handle_signal(signum: int, _frame: Any) -> None:
+        pkg_name = active_ctx.get("pkg")
+        if pkg_name and not args.dry_run and not active_ctx.get("pre_dirty"):
+            rollback_pkg(repo_root, pkg_name)
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGINT, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)
 
     for pkg_dir in candidates:
         pkg = pkg_dir.name
@@ -560,6 +664,9 @@ def main() -> int:
             continue
 
         pre_dirty = bool(run_cmd(["git", "status", "--porcelain", "--", f"pkgs/{pkg}"], cwd=repo_root).stdout.strip())
+        active_ctx["pkg"] = pkg
+        active_ctx["pre_dirty"] = pre_dirty
+        added_intent: list[str] = []
         try:
             if update_nix.exists():
                 log("info", f"{pkg}: running custom update.nix")
@@ -567,6 +674,7 @@ def main() -> int:
                     log("info", f"{pkg}: [dry-run] skipping custom update.nix execution")
                     append_summary(summary_path, [f"- :mag: `{pkg}` (custom update.nix skipped in dry-run)"])
                     continue
+                added_intent = mark_pkg_intent(repo_root, pkg)
                 run_custom_update_nix(repo_root, pkg, pkg_dir)
                 diffs = compute_pkg_diffs(repo_root, pkg, pkg_dir)
             else:
@@ -585,15 +693,11 @@ def main() -> int:
                         updated.append(pkg)
                         continue
                     atomic_write_json(lock_file, new_data)
-                elif not pre_dirty:
+                else:
                     log("ok", f"{pkg}: already up-to-date")
                     append_summary(summary_path, [f"- :heavy_minus_sign: `{pkg}`: already up-to-date"])
                     continue
 
-            if args.dry_run:
-                log("ok", f"{pkg}: already up-to-date")
-                append_summary(summary_path, [f"- :heavy_minus_sign: `{pkg}`: already up-to-date"])
-                continue
             dirty = run_cmd(["git", "status", "--porcelain", "--", f"pkgs/{pkg}"], cwd=repo_root).stdout.strip()
             if not dirty:
                 log("ok", f"{pkg}: already up-to-date")
@@ -604,7 +708,7 @@ def main() -> int:
                 log("diff", f"{pkg}: {line}")
 
             if args.verify:
-                verify_pkg(repo_root, pkg)
+                verify_pkg(repo_root, pkg, keep_intent=args.commit)
 
             if args.commit:
                 msg = format_commit_msg(pkg, diffs)
@@ -613,10 +717,11 @@ def main() -> int:
                 log("ok", f"{pkg}: committed ({msg.splitlines()[0]})")
                 append_summary(summary_path, [f"- :white_check_mark: `{pkg}`: `{msg.splitlines()[0]}`"])
             else:
+                clear_pkg_intent(repo_root, added_intent)
                 log("ok", f"{pkg}: updated locally")
                 append_summary(summary_path, [f"- :white_check_mark: `{pkg}`: updated"])
             updated.append(pkg)
-        except UpdateError as err:
+        except Exception as err:
             log("error", f"{pkg}: {err}")
             if is_gha:
                 print(f"::error title={pkg} update failed::Rolled back pkgs/{pkg} cleanly", flush=True)
@@ -624,6 +729,8 @@ def main() -> int:
             if not args.dry_run and not pre_dirty:
                 rollback_pkg(repo_root, pkg)
             failed.append(pkg)
+        finally:
+            active_ctx["pkg"] = None
 
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:

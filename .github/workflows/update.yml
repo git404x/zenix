@@ -46,6 +46,15 @@ jobs:
           name: ${{ env.CACHIX_NAME }}
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
+      - name: warn if cachix token missing
+        if: inputs.dry_run != true
+        env:
+          HAS_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" != "true" ]]; then
+            echo "::warning title=Cachix disabled::CACHIX_AUTH_TOKEN secret is not set on ${{ github.repository }}"
+          fi
+
       - name: configure git
         if: inputs.dry_run != true
         run: |
@@ -71,8 +80,14 @@ jobs:
         if: steps.run.outputs.updated == 'true'
         run: |
           set -euo pipefail
-          git pull --rebase origin main
-          git push origin main
+          pre_rebase=$(git rev-parse HEAD)
+          branch="${GITHUB_REF_NAME:-main}"
+          git fetch origin "$branch"
+          git rebase --committer-date-is-author-date FETCH_HEAD
+          if [[ "$(git rev-parse HEAD)" != "$pre_rebase" ]]; then
+            nix flake check --no-build --all-systems --accept-flake-config --option allow-import-from-derivation false
+          fi
+          git push origin "HEAD:${branch}"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: report failed packages

@@ -39,7 +39,15 @@ in
   };
 
   # Helpers exposed to custom pkgs/<name>/update.nix expressions via `updateLib`
-  inherit (pkgs) nix-update-script;
+  inherit (pkgs) nix-update writeShellScript;
   inherit (pkgs.writers) writePython3Bin;
   inherit zenix;
+  mkNixUpdate =
+    {
+      name ? "package",
+      args ? { },
+    }:
+    pkgs.writeShellScript "update-${name}" ''
+      exec ${lib.escapeShellArgs (pkgs.nix-update-script args)} "$@"
+    '';
 }
