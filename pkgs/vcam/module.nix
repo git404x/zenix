@@ -7,12 +7,26 @@
 
 let
   cfg = config.services.vcam;
+  vcamEnv = {
+    VCAM_DEVICE = "/dev/video${toString cfg.deviceNr}";
+    VCAM_WIDTH = toString cfg.width;
+    VCAM_HEIGHT = toString cfg.height;
+    VCAM_FPS = toString cfg.fps;
+    VCAM_DEFAULT_FEED = cfg.defaultFeed;
+    VCAM_MIC_NAME = cfg.micName;
+    VCAM_MIC_SINK = cfg.sinkName;
+  };
 in
 {
   options.services.vcam = {
     enable = lib.mkEnableOption "Virtual webcam and privacy microphone suite";
 
-    package = lib.mkPackageOption pkgs "vcam" { };
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.vcam or (pkgs.callPackage ./default.nix { });
+      defaultText = lib.literalExpression "pkgs.vcam";
+      description = "The vcam package to install.";
+    };
 
     deviceNr = lib.mkOption {
       type = lib.types.int;
@@ -206,6 +220,20 @@ in
       ];
     };
 
+    services.pipewire.enable = lib.mkDefault true;
+
+    security.polkit.enable = lib.mkIf (
+      cfg.hardwareControl.enable && cfg.hardwareControl.authMode == "polkit"
+    ) (lib.mkDefault true);
+
+    environment.sessionVariables = {
+      inherit (vcamEnv)
+        VCAM_DEVICE
+        VCAM_MIC_NAME
+        VCAM_MIC_SINK
+        ;
+    };
+
     # systemd user service for zero-latency camera loopback daemon
     systemd.user.services.vcam = {
       description = "Virtual Webcam & Privacy Daemon";
@@ -218,15 +246,7 @@ in
       unitConfig = {
         StartLimitIntervalSec = 0;
       };
-      environment = {
-        VCAM_DEVICE = "/dev/video${toString cfg.deviceNr}";
-        VCAM_WIDTH = toString cfg.width;
-        VCAM_HEIGHT = toString cfg.height;
-        VCAM_FPS = toString cfg.fps;
-        VCAM_DEFAULT_FEED = cfg.defaultFeed;
-        VCAM_MIC_NAME = cfg.micName;
-        VCAM_MIC_SINK = cfg.sinkName;
-      };
+      environment = vcamEnv;
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/vcamd";
         Restart = "on-failure";

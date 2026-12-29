@@ -34,22 +34,22 @@ $(DAEMON_TARGET): $(DAEMON_OBJS)
 	$(CC) $(DAEMON_OBJS) -o $@ $(LDFLAGS)
 
 $(TEST_TARGET): $(TEST_OBJS)
-	$(CC) $(TEST_OBJS) -o $@
+	$(CC) $(TEST_OBJS) -o $@ $(LDFLAGS)
 
 $(HW_TARGET): $(HW_OBJS)
-	$(CC) $(HW_OBJS) -o $@
+	$(CC) $(HW_OBJS) -o $@ $(LDFLAGS)
 
 %.o: %.c common.h
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 web_server.o: web_server.c web_server.h
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 test_bench.o: test_bench.c web_server.h web_assets.h
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 vcam-hw.o: vcam-hw.c
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 clean:
 	rm -f $(DAEMON_OBJS) $(TEST_OBJS) $(HW_OBJS) $(TARGETS) web_assets.h

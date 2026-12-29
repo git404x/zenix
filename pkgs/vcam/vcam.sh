@@ -98,7 +98,8 @@ kill_audio() {
     local pid
     pid=$(cat "$PID_FILE" 2>/dev/null || true)
     if [ -n "$pid" ]; then
-      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+      pkill -TERM -u "$UID" -P "$pid" 2>/dev/null || true
+      kill -TERM "$pid" 2>/dev/null || true
     fi
     rm -f "$PID_FILE"
   fi

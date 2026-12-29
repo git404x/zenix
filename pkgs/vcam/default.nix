@@ -10,6 +10,8 @@
   libnotify,
   kmod,
   psmisc,
+  procps,
+  util-linux,
   coreutils,
   findutils,
   gnugrep,
@@ -27,6 +29,8 @@ let
     libnotify
     kmod
     psmisc
+    procps
+    util-linux
     coreutils
     findutils
     gnugrep
@@ -53,7 +57,7 @@ stdenv.mkDerivation {
 
   buildPhase = ''
     runHook preBuild
-    make -C src 'CFLAGS=-O2 -Wall -Wextra -D_GNU_SOURCE -DMODPROBE_BIN=\"${lib.getExe' kmod "modprobe"}\"'
+    make -C src CPPFLAGS='-DMODPROBE_BIN=\"${lib.getExe' kmod "modprobe"}\"'
     runHook postBuild
   '';
 
@@ -82,9 +86,23 @@ stdenv.mkDerivation {
     runHook postInstall
   '';
 
+  doInstallCheck = true;
+  installCheckPhase = ''
+    runHook preInstallCheck
+    "$out/bin/vcam" --help >/dev/null
+    runHook postInstallCheck
+  '';
+
   meta = with lib; {
     description = "Virtual webcam and privacy microphone suite";
+    license = licenses.mit;
     platforms = platforms.linux;
+    maintainers = [
+      {
+        name = "git404x";
+        github = "git404x";
+      }
+    ];
     mainProgram = "vcam";
   };
 }
