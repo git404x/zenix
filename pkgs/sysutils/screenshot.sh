@@ -10,17 +10,24 @@ fi
 AUTO_SAVE="${SCREENSHOT_AUTO_SAVE:-0}"
 SAVE_DIR="${XDG_PICTURES_DIR:-$HOME/Pictures}/screenshots"
 
+ensure_save_dir() {
+  if ! mkdir -p "$SAVE_DIR" 2>/dev/null; then
+    SAVE_DIR="/tmp/screenshots-$(id -u)"
+    mkdir -p "$SAVE_DIR"
+    chmod 700 "$SAVE_DIR"
+  fi
+}
+
 # Prevent slurp stacking: cancel active selection if triggered again
-if pgrep -x slurp >/dev/null 2>&1; then
-  pkill -x slurp
+if pgrep -u "$UID" -x slurp >/dev/null 2>&1; then
+  pkill -u "$UID" -x slurp
   exit 0
 fi
 
 case "${1:-}" in
   --full)
     if [ "$AUTO_SAVE" = "1" ]; then
-      mkdir -p "$SAVE_DIR" 2>/dev/null || SAVE_DIR="/tmp/screenshots"
-      mkdir -p "$SAVE_DIR"
+      ensure_save_dir
       OUT="$SAVE_DIR/screenshot_$(date +%Y%m%d_%H%M%S).png"
       if ! grim "$OUT"; then
         notify-send -u critical "Screenshot" "Failed to capture fullscreen"
@@ -38,8 +45,7 @@ case "${1:-}" in
     [ -z "$GEOM" ] && exit 0
 
     if [ "$AUTO_SAVE" = "1" ]; then
-      mkdir -p "$SAVE_DIR" 2>/dev/null || SAVE_DIR="/tmp/screenshots"
-      mkdir -p "$SAVE_DIR"
+      ensure_save_dir
       OUT="$SAVE_DIR/screenshot_$(date +%Y%m%d_%H%M%S).png"
       if ! grim -g "$GEOM" "$OUT"; then
         notify-send -u critical "Screenshot" "Failed to capture region"

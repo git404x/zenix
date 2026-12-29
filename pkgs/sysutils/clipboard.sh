@@ -271,14 +271,15 @@ clip_unpin() {
 
   local target="${pin_lines[$sel]}"
   local tmp_file
-  tmp_file=$(mktemp)
+  tmp_file=$(mktemp "$DATA_DIR/pinned.XXXXXX")
+  trap 'rm -f "$tmp_file"' RETURN
   grep -Fxv "$target" "$PINNED_FILE" > "$tmp_file" || true
   mv "$tmp_file" "$PINNED_FILE"
 
   # Clean up image file if no longer referenced
   if [[ "$target" =~ ^img:([^:]+): ]]; then
     local fname="${BASH_REMATCH[1]}"
-    if ! grep -q "$fname" "$PINNED_FILE" 2>/dev/null; then
+    if ! grep -Fq "$fname" "$PINNED_FILE" 2>/dev/null; then
       rm -f "$PINNED_IMG_DIR/$fname"
     fi
   fi
@@ -369,10 +370,14 @@ case "${1:-}" in
     notify-send -u low "Clipboard" "Clipboard history cleared (pinned items preserved)"
     ;;
   --watch)
-    pkill -f "wl-paste.*cliphist store" 2>/dev/null || true
+    pkill -u "$UID" -f "wl-paste.*cliphist store" 2>/dev/null || true
     wl-paste --type text --watch cliphist store &
     wl-paste --type image --watch cliphist store &
     wait
+    ;;
+  -h | --help)
+    echo "usage: clipboard [--manage | --pin | --unpin | --clear | --watch]"
+    exit 0
     ;;
   *)
     echo "usage: clipboard [--manage | --pin | --unpin | --clear | --watch]"

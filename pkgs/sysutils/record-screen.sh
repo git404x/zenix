@@ -2,15 +2,19 @@
 set -euo pipefail
 
 # Toggle recording off if already running
-if pgrep -x "wl-screenrec" >/dev/null 2>&1; then
-  pkill -INT -x wl-screenrec
+if pgrep -u "$UID" -x "wl-screenrec" >/dev/null 2>&1; then
+  pkill -INT -u "$UID" -x wl-screenrec
+  for _ in {1..30}; do
+    pgrep -u "$UID" -x "wl-screenrec" >/dev/null 2>&1 || break
+    sleep 0.1
+  done
   notify-send -u low "Screen Recording" "Recording stopped and saved"
   exit 0
 fi
 
 # Prevent slurp stacking if region selection is active
-if pgrep -x slurp >/dev/null 2>&1; then
-  pkill -x slurp
+if pgrep -u "$UID" -x slurp >/dev/null 2>&1; then
+  pkill -u "$UID" -x slurp
   exit 0
 fi
 
@@ -21,8 +25,11 @@ fi
 
 VIDEOS_DIR="${XDG_VIDEOS_DIR:-$HOME/Videos}"
 REC_DIR="$VIDEOS_DIR/recordings"
-mkdir -p "$REC_DIR" 2>/dev/null || REC_DIR="/tmp/recordings"
-mkdir -p "$REC_DIR"
+if ! mkdir -p "$REC_DIR" 2>/dev/null; then
+  REC_DIR="/tmp/recordings-$(id -u)"
+  mkdir -p "$REC_DIR"
+  chmod 700 "$REC_DIR"
+fi
 OUT="$REC_DIR/rec_$(date +%Y%m%d_%H%M%S).mp4"
 
 AUDIO_ARGS=()

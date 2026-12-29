@@ -10,6 +10,8 @@
   swappy,
   procps,
   coreutils,
+  gawk,
+  gnugrep,
   pulseaudio,
   wl-screenrec,
   cliphist,
@@ -23,7 +25,7 @@ let
   tools = {
     start-polkit-agent = writeShellApplication {
       name = "start-polkit-agent";
-      text = "${polkit_gnome}/libexec/polkit-gnome-authentication-agent-1";
+      text = "exec ${polkit_gnome}/libexec/polkit-gnome-authentication-agent-1";
     };
 
     screenshot = writeShellApplication {
@@ -62,6 +64,8 @@ let
         libnotify
         procps
         coreutils
+        gawk
+        gnugrep
       ];
       text = builtins.readFile ./clipboard.sh;
     };
@@ -69,6 +73,7 @@ let
     powermenu = writeShellApplication {
       name = "powermenu";
       runtimeInputs = [
+        coreutils
         fuzzel
         hyprlock
         systemd
@@ -89,9 +94,21 @@ in
 (symlinkJoin {
   name = "sysutils";
   paths = builtins.attrValues tools;
+  postBuild = ''
+    for cmd in screenshot record-screen clipboard powermenu; do
+      "$out/bin/$cmd" --help >/dev/null
+    done
+  '';
   meta = {
     description = "Wayland/Hyprland desktop utility wrapper suite";
+    license = lib.licenses.mit;
     platforms = lib.platforms.linux;
+    maintainers = [
+      {
+        name = "git404x";
+        github = "git404x";
+      }
+    ];
   };
 })
 // tools
