@@ -160,35 +160,48 @@ def atomic_write_json(path: Path, data: Any) -> None:
         raise
 
 
-def normalize_versions(pkg: str, data: Any) -> dict[str, str]:
+def normalize_entries(pkg: str, data: Any) -> dict[str, tuple[str, dict[str, str]]]:
     if not isinstance(data, dict):
         return {}
-    if "version" in data and isinstance(data["version"], str):
-        return {pkg: data["version"]}
-    out: dict[str, str] = {}
+    if isinstance(data.get("version"), str):
+        digest = str(data.get("hash") or data.get("rev") or "")
+        return {pkg: (data["version"], {"src": digest})}
+    out: dict[str, tuple[str, dict[str, str]]] = {}
     for key, val in data.items():
         if isinstance(val, dict) and isinstance(val.get("version"), str):
-            out[key] = val["version"]
+            out[key] = (val["version"], {"src": str(val.get("hash") or val.get("rev") or "")})
         elif isinstance(val, dict):
             arches = {
-                arch: entry["version"]
+                arch: entry
                 for arch, entry in sorted(val.items())
                 if isinstance(entry, dict) and isinstance(entry.get("version"), str)
             }
             if arches:
-                unique = set(arches.values())
-                out[key] = next(iter(unique)) if len(unique) == 1 else ",".join(f"{a}={v}" for a, v in arches.items())
+                vers = {a: e["version"] for a, e in arches.items()}
+                unique = set(vers.values())
+                ver_str = next(iter(unique)) if len(unique) == 1 else ",".join(f"{a}={v}" for a, v in vers.items())
+                hashes = {a: str(e.get("hash") or "") for a, e in arches.items()}
+                out[key] = (ver_str, hashes)
     return out
 
 
 def diff_versions(pkg: str, old: Any, new: Any) -> list[str]:
-    old_map = normalize_versions(pkg, old)
-    new_map = normalize_versions(pkg, new)
+    old_map = normalize_entries(pkg, old)
+    new_map = normalize_entries(pkg, new)
     lines: list[str] = []
-    for key, new_ver in new_map.items():
-        old_ver = old_map.get(key, "<none>")
+    for key, (new_ver, new_hashes) in new_map.items():
+        old_ver, old_hashes = old_map.get(key, ("<none>", {}))
         if old_ver != new_ver:
             lines.append(f"{key}: {old_ver} -> {new_ver}")
+        elif old_hashes != new_hashes:
+            changed = [
+                arch
+                for arch in sorted(set(old_hashes) | set(new_hashes))
+                if old_hashes.get(arch) != new_hashes.get(arch)
+            ]
+            scope = ",".join(changed) if changed and changed != ["src"] else ""
+            suffix = f" ({scope} hash refreshed)" if scope else " (hash refreshed)"
+            lines.append(f"{key}: {new_ver}{suffix}")
     return lines
 
 
@@ -205,7 +218,8 @@ def is_valid_cached(entry: Any, url: str, version: str | None = None) -> bool:
 
 def handle_github_deb_releases(pkg: str, pkg_dir: Path, spec: dict[str, Any]) -> tuple[Path, Any, Any]:
     repo = require_str(f"{pkg}.spec.repo", spec.get("repo"))
-    max_pages = int(spec.get("maxPages", 3))
+    max_pages = max(1, int(spec.get("maxPages", 3)))
+    allow_prerelease = bool(spec.get("allowPrerelease", True))
     variants: dict[str, str] = spec["variants"]
     platforms: dict[str, str] = spec["platforms"]
     lock_file = pkg_dir / spec.get("lockFile", "versions.json")
@@ -220,6 +234,10 @@ def handle_github_deb_releases(pkg: str, pkg_dir: Path, spec: dict[str, Any]) ->
     for page in range(1, max_pages + 1):
         releases = gh_api(f"repos/{repo}/releases?per_page=100&page={page}")
         for release in releases:
+            if release.get("draft"):
+                continue
+            if not allow_prerelease and release.get("prerelease"):
+                continue
             for asset in release.get("assets") or []:
                 name = asset.get("name") or ""
                 dl_url = asset.get("browser_download_url") or ""
@@ -279,13 +297,21 @@ def handle_github_release_assets(pkg: str, pkg_dir: Path, spec: dict[str, Any]) 
     result: dict[str, dict[str, dict[str, str]]] = {}
     for variant, cfg in variants.items():
         mode = require_str(f"{pkg}.{variant}.mode", cfg.get("mode"))
+        rolling = bool(cfg.get("rolling", mode == "tag"))
         if mode == "releases":
             per_page = int(cfg.get("perPage", 15))
+            allow_pre = bool(cfg.get("allowPrerelease", True))
             tag_re = re.compile(require_str(f"{pkg}.{variant}.tagRegex", cfg.get("tagRegex")))
             log("fetch", f"{pkg}: polling {repo} releases ({variant})")
             releases = gh_api(f"repos/{repo}/releases?per_page={per_page}")
             release = next(
-                (r for r in releases if not r.get("prerelease") or tag_re.search(r.get("tag_name") or "")),
+                (
+                    r
+                    for r in releases
+                    if not r.get("draft")
+                    and (allow_pre or not r.get("prerelease"))
+                    and tag_re.search(r.get("tag_name") or "")
+                ),
                 None,
             )
             if release is None:
@@ -313,7 +339,7 @@ def handle_github_release_assets(pkg: str, pkg_dir: Path, spec: dict[str, Any]) 
         for nix_sys, asset_name in assets_map.items():
             url = require_str(f"{variant}.{nix_sys}.asset({asset_name})", by_name.get(asset_name))
             cur = existing.get(variant, {}).get(nix_sys) if isinstance(existing.get(variant), dict) else None
-            if is_valid_cached(cur, url, ver):
+            if not rolling and is_valid_cached(cur, url, ver):
                 digest = cur["hash"]
             else:
                 log("hash", f"{pkg}: prefetching {variant} {ver} ({nix_sys})")
@@ -335,7 +361,7 @@ def _resolve_git_branch(pkg: str, spec: dict[str, Any]) -> tuple[str, str, str, 
         commit = gh_api(f"repos/{owner}/{repo}/commits/{urllib.parse.quote(branch, safe='')}")
         rev = require_str(f"{pkg}.rev", commit.get("sha"))
         date = require_str(f"{pkg}.date", (commit.get("commit", {}).get("committer", {}).get("date") or "")[:10])
-        tags = gh_api(f"repos/{owner}/{repo}/tags?per_page=10")
+        tags = gh_api(f"repos/{owner}/{repo}/tags?per_page=30")
         tag_ver = next((t.get("name") for t in tags if t.get("commit", {}).get("sha") == rev), None)
         version = tag_ver or f"unstable-{date}-{rev[:8]}"
         tar_url = f"https://github.com/{owner}/{repo}/archive/{rev}.tar.gz"
@@ -428,11 +454,14 @@ def run_custom_update_nix(repo_root: Path, pkg: str, pkg_dir: Path) -> None:
 
 
 def rollback_pkg(repo_root: Path, pkg: str) -> None:
+    run_cmd(["git", "reset", "-q", "HEAD", "--", f"pkgs/{pkg}"], cwd=repo_root, check=False)
     run_cmd(["git", "checkout", "--", f"pkgs/{pkg}"], cwd=repo_root, check=False)
     run_cmd(["git", "clean", "-fd", f"pkgs/{pkg}"], cwd=repo_root, check=False)
 
 
 def verify_pkg(repo_root: Path, pkg: str) -> None:
+    # Ensure any newly created files inside pkgs/<pkg> are visible to flake evaluation
+    run_cmd(["git", "add", "-N", "--", f"pkgs/{pkg}"], cwd=repo_root, check=False)
     log("info", f"{pkg}: running flake check across all systems")
     run_cmd(["nix", "flake", "check", "--no-build", "--all-systems", "--accept-flake-config"], cwd=repo_root)
 
@@ -476,20 +505,36 @@ def append_summary(summary_path: Path | None, lines: list[str]) -> None:
         handle.write("\n".join(lines) + "\n")
 
 
-def find_repo_root() -> Path:
-    return Path(run_cmd(["git", "rev-parse", "--show-toplevel"]).stdout.strip())
+def resolve_repo_root(repo_arg: str | None) -> Path:
+    explicit = repo_arg or os.environ.get("ZENIX_REPO_ROOT") or ""
+    if explicit:
+        root = Path(explicit).expanduser().resolve()
+    else:
+        proc = run_cmd(["git", "rev-parse", "--show-toplevel"], check=False)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            raise UpdateError("not inside a git repository; pass --repo <path-to-zenix>")
+        root = Path(proc.stdout.strip()).resolve()
+    if not (root / "pkgs").is_dir() or not (root / "lib" / "update" / "updater.py").is_file():
+        raise UpdateError(f"{root} is not a zenix checkout (pass --repo <path-to-zenix> or cd into zenix)")
+    return root
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Declarative zero-bash package updater for zenix")
     parser.add_argument("target", nargs="?", default="all", help="Package name under pkgs/ or 'all'")
+    parser.add_argument("--repo", default="", help="Path to local zenix checkout (defaults to current repo)")
     parser.add_argument("--dry-run", action="store_true", help="Check updates without writing/committing")
     parser.add_argument("--verify", action="store_true", help="Run flake check + native build per changed pkg")
     parser.add_argument("--commit", action="store_true", help="Commit each verified updated pkg individually")
+    parser.add_argument("--allow-partial", action="store_true", help="Exit 0 after recording failed packages in GITHUB_OUTPUT")
     parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY", ""), help="Markdown summary path")
     args = parser.parse_args()
 
-    repo_root = find_repo_root()
+    try:
+        repo_root = resolve_repo_root(args.repo)
+    except UpdateError as err:
+        log("error", str(err))
+        return 1
     pkgs_dir = repo_root / "pkgs"
     summary_path = Path(args.summary_file) if args.summary_file else None
     is_gha = bool(os.environ.get("GITHUB_ACTIONS"))
@@ -561,11 +606,7 @@ def main() -> int:
             if args.verify:
                 verify_pkg(repo_root, pkg)
 
-            if args.dry_run:
-                log("ok", f"{pkg}: [dry-run] verified cleanly; rolling back workspace")
-                rollback_pkg(repo_root, pkg)
-                append_summary(summary_path, [f"- :white_check_mark: `{pkg}` (dry-run verified)"])
-            elif args.commit:
+            if args.commit:
                 msg = format_commit_msg(pkg, diffs)
                 run_cmd(["git", "add", "--", f"pkgs/{pkg}"], cwd=repo_root)
                 run_cmd(["git", "commit", "-m", msg], cwd=repo_root)
@@ -589,11 +630,11 @@ def main() -> int:
         did_commit = bool(updated) and args.commit and not args.dry_run
         sha = run_cmd(["git", "rev-parse", "HEAD"], cwd=repo_root).stdout.strip() if did_commit else ""
         with open(gh_out, "a", encoding="utf-8") as handle:
-            handle.write(f"updated={'true' if did_commit else 'false'}\nsha={sha}\n")
+            handle.write(f"updated={'true' if did_commit else 'false'}\nsha={sha}\nfailed={','.join(failed)}\n")
 
     if failed:
         log("error", f"failed and rolled back: {', '.join(failed)}")
-        return 1
+        return 0 if args.allow_partial else 1
     log("ok", f"done ({len(updated)} updated, 0 failed)")
     return 0
 
