@@ -60,7 +60,7 @@ jobs:
       - name: lint and format check
         run: |
           set -euo pipefail
-          git ls-files -z '*.nix' | xargs -0 nix fmt -- --check
+          nix fmt -- --ci
           nix shell \
             nixpkgs#deadnix \
             nixpkgs#statix \
@@ -77,6 +77,14 @@ jobs:
           mapfile -t scripts < <(git ls-files '*.sh' ':!pkgs/*/src/*.sh')
           ((${#scripts[@]} == 0)) || shellcheck -S warning "${scripts[@]}"
           EOF
+
+      - name: enable kvm
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
 
       - name: flake check
         run: |

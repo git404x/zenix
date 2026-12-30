@@ -108,6 +108,29 @@ let
     && (nixosEval.config.nix.registry.zenix.flake or null) == zenix
     && (homeEval.config.nix.registry.zenix.flake or null) == zenix
     && !nixosEval.config.home-manager.users.ci.zenix.overlay.enable;
+  vmSmoke = pkgs.testers.runNixOSTest {
+    name = "zenix-vm-smoke";
+    nodes.machine = {
+      imports = [ zenix.nixosModules.default ];
+      environment.systemPackages = [ pkgs.jq ];
+      virtualisation.graphics = false;
+      virtualisation.memorySize = 512;
+      services.vcam.enable = true;
+      services.gamerun = {
+        enable = true;
+        hooks = true;
+      };
+    };
+    testScript = ''
+      machine.wait_for_unit("multi-user.target")
+      machine.succeed("test -e /dev/video10")
+      machine.succeed("grep -q 'blacklist uvcvideo' /etc/modprobe.d/nixos.conf")
+      machine.succeed("test -f /etc/systemd/user/vcam.service")
+      machine.succeed("vcam --help >/dev/null")
+      machine.succeed("jq -e '.profiles | has(\"balanced\") and has(\"performance\")' /etc/gamerun/profiles.json")
+      machine.succeed("gamerun --help >/dev/null && gamerun power list >/dev/null")
+    '';
+  };
 in
 {
   updater =
@@ -122,5 +145,8 @@ in
     pkgs.runCommand "zenix-modules-check" { } ''
       touch "$out"
     '';
+}
+// lib.optionalAttrs (system == "x86_64-linux") {
+  vm-smoke = vmSmoke;
 }
 // standaloneChecks
