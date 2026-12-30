@@ -83,10 +83,10 @@ let
           binaryName = "zen${nameSuffix}";
           applicationName = variantName;
           libName = "zen";
-          ffmpegSupport = true;
-          alsaSupport = true;
-          pipewireSupport = true;
-          gssSupport = true;
+          withFFmpeg = true;
+          withALSA = true;
+          withPipewire = true;
+          withGSSAPI = true;
         };
 
         meta = with lib; {
