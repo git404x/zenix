@@ -46,11 +46,18 @@
   zlib,
   snappy,
   libkrb5,
+  libva,
+  pciutils,
   qt6,
+  speechd-minimal,
+  vulkan-loader,
   pulseSupport ? stdenv.hostPlatform.isLinux,
   libpulseaudio,
   libGL,
+  libvaSupport ? stdenv.hostPlatform.isLinux,
+  enableVideoAcceleration ? libvaSupport,
   vulkanSupport ? true,
+  enableVulkan ? false,
   addDriverRunpath,
   pname,
   version,
@@ -69,6 +76,38 @@ let
       commandLineArgs
     else
       lib.filter (s: s != "") (lib.splitString " " commandLineArgs);
+
+  baseEnableFeatures =
+    lib.optionals enableVideoAcceleration [
+      "AcceleratedVideoDecodeLinuxGL"
+      "AcceleratedVideoEncoder"
+    ]
+    ++ lib.optional enableVulkan "Vulkan";
+
+  baseDisableFeatures = [
+    "OutdatedBuildDetector"
+  ]
+  ++ lib.optionals enableVideoAcceleration [ "UseChromeOSDirectVideoDecoder" ];
+
+  splitFlagValues =
+    prefix: args:
+    let
+      matched = lib.filter (lib.hasPrefix prefix) args;
+      rest = lib.filter (arg: !(lib.hasPrefix prefix arg)) args;
+      values = lib.concatMap (
+        arg: lib.filter (s: s != "") (lib.splitString "," (lib.removePrefix prefix arg))
+      ) matched;
+    in
+    {
+      inherit values rest;
+    };
+
+  parsedEnable = splitFlagValues "--enable-features=" flagArgs;
+  parsedDisable = splitFlagValues "--disable-features=" parsedEnable.rest;
+  mergedEnableFeatures = lib.unique (baseEnableFeatures ++ parsedEnable.values);
+  mergedDisableFeatures = lib.unique (baseDisableFeatures ++ parsedDisable.values);
+  remainingFlagArgs = parsedDisable.rest;
+
   deps = [
     alsa-lib
     at-spi2-atk
@@ -104,16 +143,20 @@ let
     nspr
     nss
     pango
+    pciutils
     pipewire
+    speechd-minimal
     udev
     wayland
     libxcb
+    vulkan-loader
     zlib
     snappy
     libkrb5
     qt6.qtbase
   ]
-  ++ lib.optional pulseSupport libpulseaudio;
+  ++ lib.optional pulseSupport libpulseaudio
+  ++ lib.optional libvaSupport libva;
 
   rpath = lib.makeLibraryPath deps + ":" + lib.makeSearchPathOutput "lib" "lib64" deps;
   binpath = lib.makeBinPath [
@@ -215,6 +258,11 @@ stdenv.mkDerivation {
       done
     done
 
+    if [ -e "$TARGET_OPT/libvulkan.so.1" ]; then
+      rm -f "$TARGET_OPT/libvulkan.so.1"
+      ln -s "${lib.getLib vulkan-loader}/lib/libvulkan.so.1" "$TARGET_OPT/libvulkan.so.1"
+    fi
+
     ln -sf ${xdg-utils}/bin/xdg-settings $TARGET_OPT/xdg-settings
     ln -sf ${xdg-utils}/bin/xdg-mime $TARGET_OPT/xdg-mime
 
@@ -226,9 +274,15 @@ stdenv.mkDerivation {
       --prefix LD_LIBRARY_PATH : ${rpath}
       --prefix PATH : ${binpath}
       --set CHROME_WRAPPER "${pname}"
+      ${lib.optionalString (mergedEnableFeatures != [ ]) ''
+        --add-flags "--enable-features=${lib.concatStringsSep "," mergedEnableFeatures}"
+      ''}
+      ${lib.optionalString (mergedDisableFeatures != [ ]) ''
+        --add-flags "--disable-features=${lib.concatStringsSep "," mergedDisableFeatures}"
+      ''}
       --add-flags "\''${NIXOS_OZONE_WL:+\''${WAYLAND_DISPLAY:+--ozone-platform-hint=auto}}"
       ${lib.optionalString vulkanSupport "--prefix XDG_DATA_DIRS : \"${addDriverRunpath.driverLink}/share\""}
-      ${lib.concatMapStringsSep " " (arg: "--add-flags ${lib.escapeShellArg arg}") flagArgs}
+      ${lib.concatMapStringsSep " " (arg: "--add-flags ${lib.escapeShellArg arg}") remainingFlagArgs}
     )
   '';
 
