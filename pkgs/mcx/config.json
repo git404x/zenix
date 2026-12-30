@@ -1,0 +1,39 @@
+{
+  "backup_dir": "$XDG_DATA_HOME/minecraft/backups",
+  "zstd_level": 10,
+  "keep": 10,
+  "server_roots": [
+    "$XDG_DATA_HOME/minecraft",
+    "$XDG_DATA_HOME/minecraft-servers",
+    "$HOME/minecraft-server",
+    "/var/lib/minecraft",
+    "/srv/minecraft"
+  ],
+  "client_roots": [
+    "$HOME/.minecraft",
+    "$XDG_DATA_HOME/PrismLauncher/instances",
+    "$XDG_DATA_HOME/com.modrinth.theseus/profiles",
+    "$XDG_DATA_HOME/multimc/instances"
+  ],
+  "xaero_dirs": [
+    "xaero",
+    "XaeroWaypoints",
+    "XaeroWorldMap"
+  ],
+  "server_excludes": [
+    "./mods",
+    "./cache",
+    "./logs",
+    "./crash-reports",
+    "./libraries",
+    "./versions",
+    "./.fabric",
+    "./.mixin.out",
+    "plugins/spark/tmp",
+    "*.jar"
+  ],
+  "upload": {
+    "provider": "pixeldrain",
+    "rclone_remote": "gdrive:minecraft-backups"
+  }
+}

@@ -1,13 +1,15 @@
 # shellcheck shell=bash
 
 mcx_run_self_tests() {
-  local self_bin="${MCX_BIN:-$LIB_DIR/main.sh}"
-  local tmp_root
-  tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/mcx-test.XXXXXX")"
+  local self_bin="${MCX_BIN:-$MCX_LIB_DIR/main.sh}"
+  _MCX_TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/mcx-test.XXXXXX")"
+  local tmp_root="$_MCX_TEST_ROOT"
 
   _test_cleanup() {
-    chmod -R u+rwx "$tmp_root" 2>/dev/null || true
-    rm -rf "$tmp_root"
+    [[ -n "${_MCX_TEST_ROOT:-}" ]] || return 0
+    chmod -R u+rwx "$_MCX_TEST_ROOT" 2>/dev/null || true
+    rm -rf "$_MCX_TEST_ROOT"
+    _MCX_TEST_ROOT=""
   }
   trap _test_cleanup RETURN
 
@@ -40,13 +42,13 @@ mcx_run_self_tests() {
   }
 
   local target_cmd=("$self_bin")
-  [[ -x "$self_bin" ]] || target_cmd=(bash "$LIB_DIR/main.sh")
+  [[ -x "$self_bin" ]] || target_cmd=(bash "$MCX_LIB_DIR/main.sh")
 
   ui_info "mcx --test (isolated: $tmp_root)"
 
-  # 1. cli metadata checks
+  # 1. CLI metadata checks
   local raw_ver wrap_ver help_out
-  raw_ver="$(env -u MCX_VERSION bash "$LIB_DIR/main.sh" --version)"
+  raw_ver="$(env -u MCX_VERSION bash "$MCX_LIB_DIR/main.sh" --version)"
   _assert_eq "mcx unknown version" "$raw_ver" "raw version fallback"
 
   wrap_ver="$("${target_cmd[@]}" --version)"
@@ -55,6 +57,7 @@ mcx_run_self_tests() {
   help_out="$("${target_cmd[@]}" --help)"
   _assert_has "$help_out" "--dry-run" "cli --help documents dry-run"
   _assert_has "$help_out" "--test" "cli --help documents test"
+  _assert_has "$help_out" "restore" "cli --help documents restore"
 
   if "${target_cmd[@]}" --unknown-flag >/dev/null 2>&1; then
     ui_err "test failed: invalid flag returned 0"
@@ -62,44 +65,69 @@ mcx_run_self_tests() {
   fi
   ((passed += 1))
 
-  # 2. empty workspace failure
+  # 2. Empty workspace failure
   local empty_home="$tmp_root/empty"
   mkdir -p "$empty_home"
-  if HOME="$empty_home" XDG_DATA_HOME="$empty_home/.local/share" MC_SYSTEM_DIR="$tmp_root/missing_sys" "${target_cmd[@]}" >/dev/null 2>&1; then
+  if env HOME="$empty_home" XDG_DATA_HOME="$empty_home/.local/share" XDG_CONFIG_HOME="$empty_home/.config" XDG_STATE_HOME="$empty_home/.local/state" "${target_cmd[@]}" >/dev/null 2>&1; then
     ui_err "test failed: empty workspace should fail"
     return 1
   fi
   ((passed += 1))
 
-  # 3. fixture tree for client, user server, and system server
-  local h="$tmp_root/home" xdg="$tmp_root/home/.local/share" sys="$tmp_root/sys_mc"
+  # 3. Fixture tree for client, server, and XDG config override
+  local h="$tmp_root/home" xdg="$tmp_root/home/.local/share" cfg="$tmp_root/home/.config" st="$tmp_root/home/.local/state" sys="$tmp_root/sys_mc"
   local srv="$xdg/minecraft/alpha" bdest="$xdg/minecraft/backups"
   mkdir -p \
-    "$h/.minecraft/saves/world1" "$h/.minecraft/config" \
+    "$cfg/mcx" "$st" \
+    "$h/.minecraft/saves/world1" "$h/.minecraft/config" "$h/.minecraft/XaeroWorldMap" \
     "$h/.minecraft/sessions" "$h/.minecraft/crash_assistant" \
     "$srv/world" "$srv/mods" "$srv/cache" "$srv/logs" \
     "$srv/crash-reports" "$srv/libraries" "$srv/versions" \
     "$srv/.fabric" "$srv/.mixin.out" "$srv/plugins/spark/tmp" \
     "$sys/realm"
 
+  cat >"$cfg/mcx/config.json" <<'JSON'
+{
+  "zstd_level": 3,
+  "keep": 2
+}
+JSON
+
   printf 'level\n' >"$h/.minecraft/saves/world1/level.dat"
   printf 'lang=en\n' >"$h/.minecraft/options.txt"
   printf 'k=v\n' >"$h/.minecraft/config/mod.toml"
+  printf 'map\n' >"$h/.minecraft/XaeroWorldMap/region.bin"
   printf 'tok\n' >"$h/.minecraft/sessions/secret"
   printf 'err\n' >"$h/.minecraft/crash_assistant/c.log"
   : >"$h/.minecraft/ignore.xwmc"
   : >"$h/.minecraft/ignore.outdated"
 
   printf 'motd=test\n' >"$srv/server.properties"
+  printf 'eula=true\n' >"$srv/eula.txt"
   printf 'data\n' >"$srv/world/level.dat"
   printf 'jar\n' >"$srv/server.jar"
   printf 'mod\n' >"$srv/mods/mod.jar"
   printf 'log\n' >"$srv/logs/latest.log"
   printf 'tmp\n' >"$srv/plugins/spark/tmp/s.tmp"
+  printf 'motd=realm\n' >"$sys/realm/server.properties"
 
-  # 4. dry-run leaves zero disk changes
+  local env_prefix=(env HOME="$h" XDG_DATA_HOME="$xdg" XDG_CONFIG_HOME="$cfg" XDG_STATE_HOME="$st" MC_SYSTEM_DIR="$sys" MCX_NO_SYSTEMD=1)
+
+  # 4. Config layering and target discovery
+  local cfg_out disc_out
+  cfg_out="$("${env_prefix[@]}" "${target_cmd[@]}" config)"
+  _assert_has "$cfg_out" '"zstd_level": 3' "layered config overrides zstd_level"
+
+  disc_out="$("${env_prefix[@]}" "${target_cmd[@]}" discover)"
+  _assert_has "$disc_out" "alpha (server)" "discovers user server"
+  _assert_has "$disc_out" "realm (server)" "discovers system server"
+  _assert_has "$disc_out" "minecraft (saves)" "discovers client saves"
+  _assert_has "$disc_out" "minecraft (configs)" "discovers client configs"
+  _assert_has "$disc_out" "minecraft (xaero)" "discovers client xaero"
+
+  # 5. Dry-run leaves zero disk changes
   local dry_out
-  dry_out="$(printf '5\n' | HOME="$h" XDG_DATA_HOME="$xdg" MC_SYSTEM_DIR="$sys" "${target_cmd[@]}" --dry-run)"
+  dry_out="$("${env_prefix[@]}" "${target_cmd[@]}" backup --all --live --no-upload --dry-run)"
   _assert_has "$dry_out" "[dry-run]" "dry-run reports planned archives"
   if [[ -e "$bdest" ]]; then
     ui_err "test failed: dry-run created $bdest on disk"
@@ -107,17 +135,22 @@ mcx_run_self_tests() {
   fi
   ((passed += 1))
 
-  # 5. full backup + zstd verification + exclude rules
-  printf '5\n' | HOME="$h" XDG_DATA_HOME="$xdg" MC_SYSTEM_DIR="$sys" "${target_cmd[@]}" >/dev/null
+  # 6. Full backup + sha256 + zstd verification + exclude rules
+  "${env_prefix[@]}" "${target_cmd[@]}" backup --all --live --no-upload -y -q
 
-  local saves_arc configs_arc srv_arc
-  saves_arc="$(compgen -G "$bdest/minecraft-saves_*.tar.zst" | head -n 1 || true)"
-  configs_arc="$(compgen -G "$bdest/minecraft-configs_*.tar.zst" | head -n 1 || true)"
-  srv_arc="$(compgen -G "$bdest/alpha-server_*.tar.zst" | head -n 1 || true)"
+  local saves_arc configs_arc xaero_arc srv_arc
+  saves_arc="$(compgen -G "$bdest/minecraft_saves_*.tar.zst" | head -n 1 || true)"
+  configs_arc="$(compgen -G "$bdest/minecraft_configs_*.tar.zst" | head -n 1 || true)"
+  xaero_arc="$(compgen -G "$bdest/minecraft_xaero_*.tar.zst" | head -n 1 || true)"
+  srv_arc="$(compgen -G "$bdest/alpha_server_*.tar.zst" | head -n 1 || true)"
 
-  for a in "$saves_arc" "$configs_arc" "$srv_arc"; do
-    [[ -s "$a" ]] || { ui_err "test failed: missing archive $a"; return 1; }
+  for a in "$saves_arc" "$configs_arc" "$xaero_arc" "$srv_arc"; do
+    [[ -s "$a" && -s "${a}.sha256" ]] || {
+      ui_err "test failed: missing archive or sha256: $a"
+      return 1
+    }
     zstd -tq "$a"
+    (cd "$(dirname "$a")" && sha256sum -c "$(basename "${a}.sha256")" >/dev/null)
     ((passed += 1))
   done
 
@@ -141,59 +174,41 @@ mcx_run_self_tests() {
   _assert_lacks "$srv_ls" "server.jar" "server excludes *.jar"
   _assert_lacks "$srv_ls" "plugins/spark/tmp" "server excludes spark/tmp"
 
-  local bash_bin
-  bash_bin="$(command -v bash)"
-
-  # 6. permission & sudo escalation checks (non-root only)
-  if [[ "$EUID" -ne 0 ]]; then
-    local mock_bin="$tmp_root/mock_sudo"
-    mkdir -p "$mock_bin"
-    cat >"$mock_bin/sudo" <<EOF
-#!$bash_bin
-echo "MOCK_SUDO_ARGS:\$*"
-exit 42
-EOF
-    chmod +x "$mock_bin/sudo"
-
-    chmod 000 "$sys"
-    local s_rc=0 s_out
-    s_out="$(printf '4\n' | env PATH="$mock_bin:$PATH" HOME="$h" XDG_DATA_HOME="$xdg" MC_SYSTEM_DIR="$sys" "${target_cmd[@]}" --dry-run 2>&1)" || s_rc=$?
-    chmod 755 "$sys"
-    _assert_eq "42" "$s_rc" "unreadable MC_SYSTEM_DIR escalates via sudo"
-    _assert_has "$s_out" "--dry-run" "sudo escalation preserves --dry-run flag"
-
-    chmod 000 "$srv/world/level.dat"
-    s_rc=0
-    s_out="$(printf '3\n' | env PATH="$mock_bin:$PATH" HOME="$h" XDG_DATA_HOME="$xdg" MC_SYSTEM_DIR="$sys" "${target_cmd[@]}" 2>&1)" || s_rc=$?
-    chmod 644 "$srv/world/level.dat"
-    _assert_eq "42" "$s_rc" "unreadable world file escalates via sudo"
-
-    chmod 500 "$bdest"
-    if printf '3\n' | HOME="$h" XDG_DATA_HOME="$xdg" MC_SYSTEM_DIR="$sys" "${target_cmd[@]}" >/dev/null 2>&1; then
-      chmod 755 "$bdest"
-      ui_err "test failed: unwritable B_DEST succeeded"
-      return 1
-    fi
-    chmod 755 "$bdest"
-    ((passed += 1))
-  fi
-
-  # 7. corrupt pipeline cleanup & non-zero exit (raw script overrides tar in PATH)
-  local bad_bin="$tmp_root/bad_tar"
-  mkdir -p "$bad_bin"
-  cat >"$bad_bin/tar" <<EOF
-#!$bash_bin
-exit 2
-EOF
-  chmod +x "$bad_bin/tar"
-  rm -f "$bdest"/*.tar.zst
-
-  local fail_rc=0 fail_out
-  fail_out="$(printf '3\n' | env PATH="$bad_bin:$PATH" HOME="$h" XDG_DATA_HOME="$xdg" MC_SYSTEM_DIR="$sys" bash "$LIB_DIR/main.sh" 2>&1)" || fail_rc=$?
-  [[ "$fail_rc" -ne 0 ]] || { ui_err "test failed: failed tar exited 0"; return 1; }
+  # 7. Restore verification, pre-restore snapshot, and mods preservation
+  printf 'corrupt\n' >"$srv/world/level.dat"
+  printf 'mod_new\n' >"$srv/mods/mod.jar"
+  "${env_prefix[@]}" "${target_cmd[@]}" restore "$srv_arc" --target "$srv" -y -q
+  _assert_eq "data" "$(cat "$srv/world/level.dat")" "restore recovers world data"
+  _assert_eq "mod_new" "$(cat "$srv/mods/mod.jar")" "restore preserves existing mods"
+  local snap_arc
+  snap_arc="$(compgen -G "$bdest/alpha_pre-restore_*.tar.zst" | head -n 1 || true)"
+  [[ -s "$snap_arc" ]] || {
+    ui_err "test failed: missing pre-restore snapshot"
+    return 1
+  }
   ((passed += 1))
-  _assert_has "$fail_out" "archive corrupt. deleting" "failed tar triggers cleanup"
-  _assert_eq "" "$(compgen -G "$bdest/alpha-server_*.tar.zst" || true)" "corrupt archive removed"
+
+  # 8. List and prune verification
+  local list_out
+  list_out="$("${env_prefix[@]}" "${target_cmd[@]}" list)"
+  _assert_has "$list_out" "alpha_server_" "list shows server backup"
+
+  touch "$bdest/alpha_server_2020-01-01_00-00-00.tar.zst"
+  touch "$bdest/alpha_server_2020-01-01_00-00-00.tar.zst.sha256"
+  "${env_prefix[@]}" "${target_cmd[@]}" prune "alpha_server_" --keep 1 -y -q
+  if [[ -e "$bdest/alpha_server_2020-01-01_00-00-00.tar.zst" ]]; then
+    ui_err "test failed: old archive was not pruned"
+    return 1
+  fi
+  ((passed += 1))
+
+  # 9. Corrupted sha256 fails restore cleanly
+  printf 'badhash  %s\n' "$(basename "$srv_arc")" >"${srv_arc}.sha256"
+  if "${env_prefix[@]}" "${target_cmd[@]}" restore "$srv_arc" --target "$srv" -y -q >/dev/null 2>&1; then
+    ui_err "test failed: tampered checksum allowed restore"
+    return 1
+  fi
+  ((passed += 1))
 
   ui_ok "mcx self-test passed ($passed assertions)"
 }

@@ -2,263 +2,178 @@
 set -euo pipefail
 
 MCX_VERSION="${MCX_VERSION:-unknown version}"
-LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+MCX_LIB_DIR="${MCX_LIB_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
+_MCX_CLEANUP_FILES=()
+export DRY_RUN=0
+export MCX_ALL=0
 
 # shellcheck source=ui.sh
-source "$LIB_DIR/ui.sh"
-# shellcheck source=targets.sh
-source "$LIB_DIR/targets.sh"
+source "$MCX_LIB_DIR/ui.sh"
+# shellcheck source=config.sh
+source "$MCX_LIB_DIR/config.sh"
+# shellcheck source=discover.sh
+source "$MCX_LIB_DIR/discover.sh"
+# shellcheck source=backup.sh
+source "$MCX_LIB_DIR/backup.sh"
+# shellcheck source=restore.sh
+source "$MCX_LIB_DIR/restore.sh"
+# shellcheck source=upload.sh
+source "$MCX_LIB_DIR/upload.sh"
 # shellcheck source=test.sh
-source "$LIB_DIR/test.sh"
+source "$MCX_LIB_DIR/test.sh"
 
-DRY_RUN=0
-RUN_TESTS=0
+_cleanup() {
+  ui_show_cursor
+  ((${#_MCX_CLEANUP_FILES[@]} > 0)) && rm -f "${_MCX_CLEANUP_FILES[@]}" 2>/dev/null || true
+  mcx_resume_unit 2>/dev/null || true
+  mcx_unlock 2>/dev/null || true
+}
+trap _cleanup EXIT INT TERM
 
-usage() {
-  cat <<EOF
-mcx $MCX_VERSION — Minecraft backup utility
-
-Usage:
-  mcx [options]
+mcx_help() {
+  cat <<'EOF'
+Usage: mcx [backup|restore|upload|list|prune|discover|config] [options] [args]
 
 Options:
-  -n, --dry-run   Simulate backup discovery and archive planning without writing to disk
-  -t, --test      Run isolated /tmp self-test suite without modifying host state
-  -h, --help      Show this help message
-  -v, --version   Show version
+  -a, --all                                 Select all discovered targets
+  -m, --mode <SERVER|SAVES|CONFIGS|XAERO>   Filter backup mode
+      --stop | --live                       Atomic systemd stop vs hot live backup
+      --upload [provider] | --no-upload     Upload immediately or skip prompt
+      --prune                               Prune old archives after backup
+      --target <name|dir>                   Restore target directory
+      --provider <name>                     pixeldrain | gofile | temp.sh | rclone
+      --keep <N>                            Retention count for prune
+  -n, --dry-run                             Simulate discovery/plan without disk writes
+  -t, --test                                Run isolated /tmp self-test suite
+  -y, --yes                                 Non-interactive confirmation
+  -q, --quiet                               Suppress status output
+  -v, --version                             Print version
+  -h, --help                                Show help
 EOF
 }
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-  -n | --dry-run)
-    DRY_RUN=1
-    ;;
-  -t | --test)
-    RUN_TESTS=1
-    ;;
-  -h | --help)
-    usage
-    exit 0
-    ;;
-  -v | --version)
-    echo "mcx $MCX_VERSION"
-    exit 0
-    ;;
-  *)
-    ui_err "unknown option: $1"
-    usage >&2
-    exit 1
-    ;;
-  esac
-  shift
-done
-
-if [[ "$RUN_TESTS" -eq 1 ]]; then
-  mcx_run_self_tests
-  exit $?
-fi
-
-for cmd in tar zstd; do
-  command -v "$cmd" >/dev/null || {
-    ui_err "'$cmd' missing!"
-    exit 1
-  }
-done
-
-HAS_PV=0
-command -v pv >/dev/null && HAS_PV=1
-
-if [[ -n "${SUDO_USER:-}" ]]; then
-  S_USER="$SUDO_USER"
-  U_HOME=$(getent passwd "$S_USER" | cut -d: -f6 || true)
-  U_HOME="${U_HOME:-${HOME:-}}"
-else
-  S_USER="${USER:-$(id -un)}"
-  U_HOME="${HOME:-$(getent passwd "$S_USER" | cut -d: -f6 || true)}"
-fi
-U_GRP=$(id -gn "$S_USER")
-
-if [[ -n "${SUDO_USER:-}" && (-z "${XDG_DATA_HOME:-}" || "${XDG_DATA_HOME:-}" == "/root/"*) ]]; then
-  B_BASE="$U_HOME/.local/share/minecraft"
-else
-  B_BASE="${XDG_DATA_HOME:-$U_HOME/.local/share}/minecraft"
-fi
-B_DEST="$B_BASE/backups"
-
-discover_targets "$U_HOME" "$B_BASE"
-
-[[ ${#TARGET_NAMES[@]} -eq 0 ]] && {
-  ui_err "no dirs found!"
-  exit 1
-}
-
-echo -e "${CYAN}${BOLD}[ backup targets ]${NC}"
-for i in "${!TARGET_NAMES[@]}"; do
-  echo -e "  ${YELLOW}$((i + 1))${NC}) ${TARGET_NAMES[$i]}"
-done
-echo -e "  ${YELLOW}$((${#TARGET_NAMES[@]} + 1))${NC}) all of the above"
-
-echo -n -e "\n${BLUE}${BOLD}[➜] select option:${NC} "
-read -r choice
-
-SELECTED_IDX=()
-if [[ "$choice" =~ ^[0-9]+$ ]]; then
-  if [[ "$choice" -eq $((${#TARGET_NAMES[@]} + 1)) ]]; then
-    SELECTED_IDX=("${!TARGET_NAMES[@]}")
-  elif [[ "$choice" -ge 1 && "$choice" -le ${#TARGET_NAMES[@]} ]]; then
-    SELECTED_IDX=($((choice - 1)))
-  fi
-fi
-
-[[ ${#SELECTED_IDX[@]} -eq 0 ]] && {
-  ui_err "invalid selection!"
-  exit 1
-}
-
-need_sudo=()
-for i in "${SELECTED_IDX[@]}"; do
-  if target_needs_sudo "${TARGET_PATHS[$i]}" "${TARGET_MODES[$i]}"; then
-    need_sudo+=("${TARGET_NAMES[$i]}")
-  fi
-done
-
-if [[ ${#need_sudo[@]} -gt 0 ]]; then
-  ui_warn "elevated permissions required for: ${BOLD}${need_sudo[*]}${NC}"
-  command -v sudo >/dev/null || {
-    ui_err "'sudo' not found; run as root."
-    exit 1
-  }
-  echo -e "${BLUE}${BOLD}[➜]${NC} requesting sudo..."
-  sudo_args=()
-  [[ "$DRY_RUN" -eq 1 ]] && sudo_args+=("--dry-run")
-  exec sudo "${MCX_BIN:-${BASH_SOURCE[0]}}" "${sudo_args[@]}"
-fi
-
-if [[ "$DRY_RUN" -eq 0 ]]; then
-  mkdir -p "$B_DEST"
-  [[ -n "${SUDO_USER:-}" && "$EUID" -eq 0 ]] && chown "$S_USER:$U_GRP" "$B_DEST" "$B_BASE" 2>/dev/null || true
-  [[ -w "$B_DEST" ]] || {
-    ui_err "cannot write to $B_DEST!"
-    exit 1
-  }
-fi
-
-[[ "$DRY_RUN" -eq 0 && "$HAS_PV" -eq 0 ]] && ui_warn "'pv' not found. percentage tracking disabled."
-
-PROG_FILE=""
-ERR_FILE=""
-HAS_FAILURE=0
-trap 'rm -f "$PROG_FILE" "$ERR_FILE"; ui_show_cursor' EXIT
-
-DATE=$(date +'%Y-%m-%d_%H-%M-%S')
-
-for i in "${SELECTED_IDX[@]}"; do
-  name="${TARGET_NAMES[$i]}"
-  src="${TARGET_PATHS[$i]}"
-  mode="${TARGET_MODES[$i]}"
-
-  safe_name=$(echo "$name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g' | sed 's/^-//;s/-$//')
-  DEST_FILE="$B_DEST/${safe_name}_${DATE}.tar.zst"
-
-  [[ ! -d "$src" || ! -r "$src" ]] && {
-    ui_err "cannot read $src. skipping..."
-    HAS_FAILURE=1
-    continue
-  }
-
-  EXCLUDES=()
-  INCLUDES=()
-
-  case "$mode" in
-  SAVES)
-    [[ -d "$src/saves" ]] && INCLUDES=("saves")
-    ;;
-  CONFIGS)
-    EXCLUDES=("--exclude=sessions" "--exclude=crash_assistant" "--exclude=*.xwmc" "--exclude=*.outdated")
-    while IFS= read -r -d '' item; do
-      [[ -n "$item" && -e "$src/$item" ]] && INCLUDES+=("$item")
-    done < <(cd "$src" && shopt -s nullglob && printf '%s\0' config options*.txt servers.dat *profiles*.json usercache.json)
-    ;;
-  SERVER)
-    INCLUDES=(".")
-    EXCLUDES=(
-      "--exclude=mods" "--exclude=cache" "--exclude=logs"
-      "--exclude=crash-reports" "--exclude=*.jar" "--exclude=plugins/spark/tmp"
-      "--exclude=.fabric" "--exclude=.mixin.out" "--exclude=libraries" "--exclude=versions"
-    )
-    ;;
+main() {
+  local cmd="${1:-backup}" args=() mode="" lifecycle="ask" upload="ask" prune=0 target="" provider="" keep="" run_tests=0
+  case "$cmd" in
+    -h | --help)
+      mcx_help
+      return 0
+      ;;
+    -v | --version)
+      printf 'mcx %s\n' "$MCX_VERSION"
+      return 0
+      ;;
+    -t | --test)
+      run_tests=1
+      shift
+      ;;
+    backup | restore | upload | list | prune | discover | config) shift ;;
+    *) cmd="backup" ;;
   esac
 
-  [[ ${#INCLUDES[@]} -eq 0 ]] && {
-    ui_warn "no data found in $src. skipping..."
-    continue
-  }
+  while (($# > 0)); do
+    case "$1" in
+      -h | --help)
+        mcx_help
+        return 0
+        ;;
+      -v | --version)
+        printf 'mcx %s\n' "$MCX_VERSION"
+        return 0
+        ;;
+      -a | --all)
+        export MCX_ALL=1
+        shift
+        ;;
+      -n | --dry-run)
+        export DRY_RUN=1
+        shift
+        ;;
+      -t | --test)
+        run_tests=1
+        shift
+        ;;
+      -m | --mode)
+        mode="${2:?missing mode}"
+        shift 2
+        ;;
+      --stop)
+        lifecycle="stop"
+        shift
+        ;;
+      --live)
+        lifecycle="live"
+        shift
+        ;;
+      --no-upload)
+        upload="none"
+        shift
+        ;;
+      --upload)
+        if [[ -n "${2:-}" && "${2:-}" != -* ]]; then
+          upload="$2"
+          shift 2
+        else
+          upload="auto"
+          shift
+        fi
+        ;;
+      --prune)
+        prune=1
+        shift
+        ;;
+      --target)
+        target="${2:?missing target}"
+        shift 2
+        ;;
+      --provider)
+        provider="${2:?missing provider}"
+        shift 2
+        ;;
+      --keep)
+        keep="${2:?missing keep}"
+        shift 2
+        ;;
+      -y | --yes)
+        export MCX_YES=1
+        shift
+        ;;
+      -q | --quiet)
+        export MCX_QUIET=1
+        shift
+        ;;
+      -*)
+        ui_err "Unknown option: $1"
+        return 1
+        ;;
+      *)
+        args+=("$1")
+        shift
+        ;;
+    esac
+  done
 
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    bytes=$(cd "$src" && du -sb -c "${INCLUDES[@]}" 2>/dev/null | awk 'END{print $1}' || echo "0")
-    echo -e "${YELLOW}[dry-run]${NC} ${BOLD}$name${NC} ($mode)"
-    echo -e "  src:      $src"
-    echo -e "  dest:     $DEST_FILE"
-    echo -e "  includes: ${INCLUDES[*]} (~${bytes} B uncompressed)"
-    [[ ${#EXCLUDES[@]} -gt 0 ]] && echo -e "  excludes: ${EXCLUDES[*]}"
-    continue
+  if [[ "$run_tests" -eq 1 ]]; then
+    mcx_run_self_tests
+    return $?
   fi
 
-  PROG_FILE=$(mktemp)
-  ERR_FILE=$(mktemp)
+  mcx_load_config
+  [[ "$upload" == "auto" ]] && upload="$(mcx_cfg '.upload.provider')"
 
-  (
-    set -o pipefail
-    cd "$src"
-    if [[ "$HAS_PV" -eq 1 ]]; then
-      bytes=$(du -sb -c "${INCLUDES[@]}" 2>/dev/null | awk 'END{print $1}' || echo "")
-      pv_opt=("-n")
-      [[ "$bytes" =~ ^[0-9]+$ ]] && pv_opt+=("-s" "$bytes")
-      tar -cf - "${EXCLUDES[@]}" "${INCLUDES[@]}" 2>"$ERR_FILE" | pv "${pv_opt[@]}" 2>"$PROG_FILE" | zstd -T0 -10 >"$DEST_FILE"
-    else
-      tar -cf - "${EXCLUDES[@]}" "${INCLUDES[@]}" 2>"$ERR_FILE" | zstd -T0 -10 >"$DEST_FILE"
-    fi
-  ) &
-  pid=$!
+  case "$cmd" in
+    backup) mcx_cmd_backup "${args[0]:-}" "$mode" "$lifecycle" "$upload" "$prune" ;;
+    restore) mcx_cmd_restore "${args[0]:-}" "$target" ;;
+    upload) mcx_cmd_upload "${args[0]:-}" "$provider" ;;
+    list) mcx_cmd_list "${args[0]:-}" ;;
+    prune) mcx_cmd_prune "${args[0]:-}" "${keep:-$(mcx_cfg '.keep')}" ;;
+    discover)
+      mcx_discover
+      local i
+      for i in "${!TARGET_NAMES[@]}"; do printf '  %-24s %-8s %s\n' "${TARGET_NAMES[$i]}" "${TARGET_MODES[$i]}" "${TARGET_PATHS[$i]}"; done
+      ;;
+    config) jq . <<<"$MCX_CFG" ;;
+  esac
+}
 
-  ui_progress "$pid" "compressing $name..." "$PROG_FILE"
-  EXIT_CODE=0
-  wait "$pid" || EXIT_CODE=$?
-
-  FILE_SIZE=$(stat -c %s "$DEST_FILE" 2>/dev/null || echo 0)
-
-  if [[ "$EXIT_CODE" -ne 0 || "$FILE_SIZE" -lt 100 ]] || ! zstd -tq "$DEST_FILE" 2>>"$ERR_FILE"; then
-    if [[ "$FILE_SIZE" -lt 100 && "$EXIT_CODE" -eq 0 ]]; then
-      ui_warn "target directory is empty. skipping $name."
-      rm -f "$DEST_FILE"
-    elif [[ "$FILE_SIZE" -lt 100 ]] || ! zstd -tq "$DEST_FILE" 2>/dev/null; then
-      ui_err "backup failed for $name!"
-      [[ -s "$ERR_FILE" ]] && {
-        echo -e "${YELLOW}details:${NC}"
-        sed 's/^/  /' "$ERR_FILE"
-      }
-      echo -e "${RED}archive corrupt. deleting...${NC}"
-      rm -f "$DEST_FILE"
-      HAS_FAILURE=1
-    else
-      ui_warn "completed with minor warnings for $name!"
-      [[ -s "$ERR_FILE" ]] && {
-        echo -e "${YELLOW}details:${NC}"
-        sed 's/^/  /' "$ERR_FILE"
-      }
-      [[ -n "${SUDO_USER:-}" && "$EUID" -eq 0 ]] && chown "$S_USER:$U_GRP" "$DEST_FILE" 2>/dev/null || true
-      echo -e "${YELLOW}saved to $DEST_FILE${NC}"
-    fi
-  else
-    [[ -n "${SUDO_USER:-}" && "$EUID" -eq 0 ]] && chown "$S_USER:$U_GRP" "$DEST_FILE" 2>/dev/null || true
-    ui_ok "$DEST_FILE"
-  fi
-
-  rm -f "$PROG_FILE" "$ERR_FILE"
-  PROG_FILE=""
-  ERR_FILE=""
-done
-
-echo -e "\n${CYAN}${BOLD}[ finished ]${NC}"
-exit "$HAS_FAILURE"
+main "$@"
