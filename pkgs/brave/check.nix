@@ -2,11 +2,15 @@ let
   sharedCfg = {
     enable = true;
     extensions = [ { id = "cjpalhdlnbpafiamejdnhcphjbkeiagm"; } ];
+    commandLineArgs = [
+      "--gtk-version=4"
+      "--enable-features=CustomFeature"
+    ];
   };
 in
 {
   nixos =
-    { config, ... }:
+    { config, pkgs, ... }:
     {
       programs.brave-browser = sharedCfg;
       assertions = [
@@ -19,11 +23,17 @@ in
           assertion = builtins.stringLength config.programs.brave-browser.package.drvPath > 0;
           message = "pkgs/brave check: NixOS package evaluation failed";
         }
+        {
+          assertion =
+            (pkgs.brave-origin.override { inherit (sharedCfg) commandLineArgs; }).unwrapped.drvPath
+            == pkgs.brave-origin.unwrapped.drvPath;
+          message = "pkgs/brave check: commandLineArgs override altered unwrapped derivation";
+        }
       ];
     };
 
   home =
-    { config, ... }:
+    { config, pkgs, ... }:
     {
       programs.brave-browser = sharedCfg;
       assertions = [
@@ -37,6 +47,12 @@ in
         {
           assertion = builtins.stringLength config.programs.brave-browser.package.drvPath > 0;
           message = "pkgs/brave check: Home Manager package evaluation failed";
+        }
+        {
+          assertion =
+            (pkgs.brave-origin.override { inherit (sharedCfg) commandLineArgs; }).unwrapped.drvPath
+            == pkgs.brave-origin.unwrapped.drvPath;
+          message = "pkgs/brave check: HM commandLineArgs override altered unwrapped derivation";
         }
       ];
     };
