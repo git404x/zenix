@@ -1,0 +1,19 @@
+{
+  "systems": [
+    "x86_64-linux"
+  ],
+  "extraSystems": [
+    "aarch64-linux"
+  ],
+  "runners": {
+    "x86_64-linux": "ubuntu-latest",
+    "aarch64-linux": "ubuntu-26.04-arm"
+  },
+  "skipPackages": [
+    "brave",
+    "brave-beta",
+    "brave-origin-beta",
+    "zen-browser-twilight"
+  ],
+  "pushFilter": "(-(source|debug|devdoc|doc)$|\\.(deb|tar(\\.[a-z0-9]+)?|zip|rpm|AppImage)$)"
+}

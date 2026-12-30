@@ -8,11 +8,26 @@ on:
     branches: [main]
     paths-ignore: ["**/*.md"]
   workflow_dispatch:
+    inputs:
+      cache_arm64:
+        description: include aarch64-linux (arm64) packages in cachix push
+        type: boolean
+        default: false
+      cache_all:
+        description: include policy-skipped packages in cachix push
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       ref:
         type: string
         default: ""
+      cache_arm64:
+        type: boolean
+        default: false
+      cache_all:
+        type: boolean
+        default: false
 
 concurrency:
   group: "ci-${{ github.ref }}"
@@ -21,24 +36,26 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  CACHIX_NAME: zenix
-
 jobs:
   check:
     name: check
     runs-on: ubuntu-latest
     outputs:
-      targets: ${{ steps.plan.outputs.targets }}
-      has_targets: ${{ steps.plan.outputs.has_targets }}
+      plan: ${{ steps.plan.outputs.plan }}
     steps:
       - name: checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || '' }}
+          ref: ${{ inputs.ref }}
 
       - name: setup nix
         uses: ./.github/actions/nix
+
+      - name: warn if cachix token missing
+        if: github.event_name != 'pull_request'
+        env:
+          HAS_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
+        run: '[[ "$HAS_TOKEN" == "true" ]] || echo "::warning title=Cachix disabled::CACHIX_AUTH_TOKEN secret is not set on ${{ github.repository }}"'
 
       - name: lint and format check
         run: |
@@ -54,7 +71,7 @@ jobs:
             -c bash -euo pipefail <<'EOF'
           deadnix --fail .
           statix check .
-          yq -e . .github/actions/nix/action.yml .github/workflows/*.yml >/dev/null
+          yq -e . .github/actions/nix/action.yml .github/workflows/*.yml .github/cache.json >/dev/null
           flake8 --ignore=E501,W503 lib/update/updater.py
           actionlint
           mapfile -t scripts < <(git ls-files '*.sh' ':!pkgs/*/src/*.sh')
@@ -72,32 +89,45 @@ jobs:
           )
           ((${#check_attrs[@]} == 0)) || nix build --accept-flake-config --no-link "${check_attrs[@]}"
 
-      - name: discover build targets
+      - name: plan build matrix
         id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+          COMMITS_JSON: ${{ toJSON(github.event.commits) }}
+          INPUT_CACHE_ARM64: ${{ inputs.cache_arm64 == true }}
+          INPUT_CACHE_ALL: ${{ inputs.cache_all == true }}
         run: |
           set -euo pipefail
-          raw=$(nix eval --json --accept-flake-config --impure --file .github/ci.nix)
-          count=$(jq 'length' <<< "$raw")
-          targets=$(jq -c '{ include: . }' <<< "$raw")
-          if [[ "$count" -gt 0 ]]; then
-            printf 'targets=%s\nhas_targets=true\n' "$targets" >> "$GITHUB_OUTPUT"
-          else
-            printf 'targets={"include":[]}\nhas_targets=false\n' >> "$GITHUB_OUTPUT"
-          fi
+          subjects=""
+          [[ "$EVENT_NAME" != "push" ]] || subjects=$(printf '%s\n' "${HEAD_MSG%%$'\n'*}"; jq -r '.[]?.message // empty | split("\n")[0]' <<< "${COMMITS_JSON:-[]}")
+          arm64=$([[ "$INPUT_CACHE_ARM64" == "true" ]] || grep -qiF '[cache-arm64]' <<< "$subjects" && echo true || echo false)
+          all=$([[ "$INPUT_CACHE_ALL" == "true" ]] || grep -qiF '[cache-all]' <<< "$subjects" && echo true || echo false)
+          plan=$(CI_CACHE_ARM64="$arm64" CI_CACHE_ALL="$all" nix eval --json --accept-flake-config --impure --file .github/ci.nix)
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Cachix Policy (arm64=\`$arm64\`, all=\`$all\`)"
+            jq -r '
+              def section($t; $c): ([.include[] | select($c) | "- \(.name)"] | if length > 0 then "**\($t):**", .[] else empty end);
+              section("Push enabled"; .cache),
+              section("Build-only (push skipped by cache policy)"; .cache | not)
+            ' <<< "$plan"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: build / ${{ matrix.name }}
     needs: check
-    if: needs.check.outputs.has_targets == 'true'
+    if: fromJson(needs.check.outputs.plan).include[0] != null
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.check.outputs.targets) }}
+      matrix:
+        include: ${{ fromJson(needs.check.outputs.plan).include }}
     steps:
       - name: checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || '' }}
+          ref: ${{ inputs.ref }}
 
       - name: setup nix
         uses: ./.github/actions/nix
@@ -106,17 +136,10 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: cachix/cachix-action@v18
         with:
-          name: ${{ env.CACHIX_NAME }}
+          name: ${{ fromJson(needs.check.outputs.plan).cache }}
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
-
-      - name: warn if cachix token missing
-        if: github.event_name != 'pull_request'
-        env:
-          HAS_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
-        run: |
-          if [[ "$HAS_TOKEN" != "true" ]]; then
-            echo "::warning title=Cachix disabled::CACHIX_AUTH_TOKEN secret is not set on ${{ github.repository }}"
-          fi
+          skipPush: ${{ matrix.cache != true }}
+          pushFilter: ${{ fromJson(needs.check.outputs.plan).pushFilter }}
 
       - name: build package
         run: |

@@ -14,6 +14,14 @@ on:
         description: update flake.lock inputs (auto-enabled on weekly Sunday cron)
         type: boolean
         default: false
+      cache_arm64:
+        description: include aarch64-linux (arm64) packages in downstream cachix push
+        type: boolean
+        default: false
+      cache_all:
+        description: include policy-skipped packages in downstream cachix push
+        type: boolean
+        default: false
       dry_run:
         description: check updates without writing, committing, or pushing
         type: boolean
@@ -25,9 +33,6 @@ concurrency:
 
 permissions:
   contents: write
-
-env:
-  CACHIX_NAME: zenix
 
 jobs:
   update:
@@ -44,21 +49,31 @@ jobs:
       - name: setup nix
         uses: ./.github/actions/nix
 
-      - name: setup cachix
-        if: inputs.dry_run != true
-        uses: cachix/cachix-action@v18
-        with:
-          name: ${{ env.CACHIX_NAME }}
-          authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
-
       - name: warn if cachix token missing
         if: inputs.dry_run != true
         env:
           HAS_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
+        run: '[[ "$HAS_TOKEN" == "true" ]] || echo "::warning title=Cachix disabled::CACHIX_AUTH_TOKEN secret is not set on ${{ github.repository }}"'
+
+      - name: load cache policy
+        id: policy
+        if: inputs.dry_run != true
+        env:
+          CI_CACHE_ARM64: ${{ inputs.cache_arm64 == true }}
+          CI_CACHE_ALL: ${{ inputs.cache_all == true }}
         run: |
-          if [[ "$HAS_TOKEN" != "true" ]]; then
-            echo "::warning title=Cachix disabled::CACHIX_AUTH_TOKEN secret is not set on ${{ github.repository }}"
-          fi
+          set -euo pipefail
+          plan=$(nix eval --json --accept-flake-config --impure --file .github/ci.nix)
+          jq -r '"cache=\(.cache)"' <<< "$plan" >> "$GITHUB_OUTPUT"
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+
+      - name: setup cachix
+        if: inputs.dry_run != true
+        uses: cachix/cachix-action@v18
+        with:
+          name: ${{ steps.policy.outputs.cache }}
+          authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+          skipPush: true
 
       - name: configure git
         if: inputs.dry_run != true
@@ -124,6 +139,22 @@ jobs:
           git commit -m "chore(flake): update flake.lock"
           echo "updated=true" >> "$GITHUB_OUTPUT"
 
+      - name: push cached outputs
+        if: steps.run.outputs.updated == 'true' || steps.lock.outputs.updated == 'true'
+        env:
+          HAS_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
+          PLAN: ${{ steps.policy.outputs.plan }}
+        run: |
+          set -euo pipefail
+          [[ "$HAS_TOKEN" == "true" ]] || exit 0
+          sys=$(nix eval --raw --impure --expr builtins.currentSystem)
+          mapfile -t realized < <(
+            jq -r --arg sys "$sys" --argjson paths "$(nix eval --json --accept-flake-config .#packages --apply "p: builtins.mapAttrs (_: pkg: pkg.outPath) (p.\"${sys}\" or {})")" \
+              '.include[] | select(.cache and .system == $sys) | $paths[.target | split(".")[2]] // empty' <<< "$PLAN" \
+              | while IFS= read -r p; do [[ -e "$p" ]] && echo "$p"; done
+          )
+          ((${#realized[@]} == 0)) || cachix push "${{ steps.policy.outputs.cache }}" "${realized[@]}"
+
       - name: push verified updates
         id: push
         if: steps.run.outputs.updated == 'true' || steps.lock.outputs.updated == 'true'
@@ -158,4 +189,6 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.update.outputs.sha }}
+      cache_arm64: ${{ inputs.cache_arm64 == true }}
+      cache_all: ${{ inputs.cache_all == true }}
     secrets: inherit
